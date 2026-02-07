@@ -42,6 +42,9 @@ public:
         }
     }
 
+    BigInt(long value) : BigInt(static_cast<long long>(value)) {}
+    BigInt(unsigned long value) : BigInt(static_cast<unsigned long long>(value)) {}
+
     BigInt(long long value) : limbs_(), negative_(false) {
         if (value == 0) return;
         unsigned long long abs_val;
@@ -455,6 +458,8 @@ public:
     // ---------------------------------------------------------------
     // String conversion
     // ---------------------------------------------------------------
+    std::string get_str() const { return to_string(); }
+
     std::string to_string() const {
         if (is_zero()) return "0";
 
