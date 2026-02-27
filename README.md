@@ -1,5 +1,7 @@
 # BigInt
 
+[Japanese README](README_ja.md)
+
 A header-only, arbitrary-precision integer library for C++11.
 
 BigInt provides a lightweight alternative to GMP for projects that need
