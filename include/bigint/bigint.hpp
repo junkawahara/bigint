@@ -109,7 +109,6 @@ public:
 
         // Process 9 digits at a time (10^9 base)
         // We build up the number by: result = result * 10^k + chunk
-        const uint32_t base9 = 1000000000U; // 10^9
         std::size_t len = str.size() - first_nonzero;
         const char* digits = str.c_str() + first_nonzero;
 
@@ -484,6 +483,30 @@ public:
         std::size_t first_nonzero = result.find_first_not_of('0');
         if (first_nonzero != std::string::npos) {
             result = result.substr(first_nonzero);
+        }
+
+        if (negative_) {
+            result = "-" + result;
+        }
+        return result;
+    }
+
+    std::string to_hex_upper() const {
+        if (is_zero()) return "0";
+
+        const char* hex_digits = "0123456789ABCDEF";
+        std::string result;
+
+        // limbs_ is little-endian uint32_t; iterate from MSB to LSB
+        bool leading = true;
+        for (std::size_t i = limbs_.size(); i > 0; --i) {
+            uint32_t limb = limbs_[i - 1];
+            for (int nibble = 7; nibble >= 0; --nibble) {
+                uint32_t d = (limb >> (nibble * 4)) & 0xFU;
+                if (leading && d == 0) continue;
+                leading = false;
+                result += hex_digits[d];
+            }
         }
 
         if (negative_) {
