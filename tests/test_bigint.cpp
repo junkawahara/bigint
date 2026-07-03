@@ -317,6 +317,13 @@ TEST(BigIntString, ToString) {
     EXPECT_EQ(BigInt(1000000000).to_string(), "1000000000");
 }
 
+TEST(BigIntString, GetStr) {
+    EXPECT_EQ(BigInt(0).get_str(), "0");
+    EXPECT_EQ(BigInt(-42).get_str(), "-42");
+    EXPECT_EQ(BigInt(std::string("12345678901234567890")).get_str(),
+              "12345678901234567890");
+}
+
 TEST(BigIntString, ToHexUpper) {
     BigInt two32(1);
     two32 <<= 32;
