@@ -86,7 +86,7 @@ BigInt(long value)
 BigInt(unsigned long value)
 BigInt(long long value)
 BigInt(unsigned long long value)
-BigInt(const std::string& str)    // 10進数文字列（先頭に '-' 可）
+explicit BigInt(const std::string& str) // 10進数文字列（先頭に '+' または '-' 可）
 BigInt(const BigInt& other)       // コピー
 BigInt(BigInt&& other)            // ムーブ
 ```

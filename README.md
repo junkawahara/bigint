@@ -86,7 +86,7 @@ BigInt(long value)
 BigInt(unsigned long value)
 BigInt(long long value)
 BigInt(unsigned long long value)
-BigInt(const std::string& str)    // Decimal string (optional leading '-')
+explicit BigInt(const std::string& str) // Decimal string (optional leading '+' or '-')
 BigInt(const BigInt& other)       // Copy
 BigInt(BigInt&& other)            // Move
 ```
