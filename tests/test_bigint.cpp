@@ -388,6 +388,22 @@ TEST(BigIntShift, LeftShiftNegative) {
     EXPECT_EQ(BigInt(-1) << 32, BigInt(-(1LL << 32)));
 }
 
+TEST(BigIntShift, LeftShiftMultiLimbCarry) {
+    BigInt two32(1);
+    two32 <<= 32;
+
+    BigInt a = two32 + BigInt(1);
+    BigInt expected(1);
+    expected <<= 36;
+    expected += BigInt(16);
+    EXPECT_EQ(a << 4, expected);
+
+    BigInt b = two32 + BigInt(0x80000000U);
+    BigInt expected_with_carry(3);
+    expected_with_carry <<= 32;
+    EXPECT_EQ(b << 1, expected_with_carry);
+}
+
 TEST(BigIntShift, RightShift) {
     EXPECT_EQ(BigInt(4) >> 1, BigInt(2));
     EXPECT_EQ(BigInt(4) >> 2, BigInt(1));
