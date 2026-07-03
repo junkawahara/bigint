@@ -11,5 +11,14 @@ target_include_directories(bigint INTERFACE
     $<INSTALL_INTERFACE:include>
 )
 
-enable_testing()
-add_subdirectory(tests)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    set(BIGINT_BUILD_TESTS_DEFAULT ON)
+else()
+    set(BIGINT_BUILD_TESTS_DEFAULT OFF)
+endif()
+option(BIGINT_BUILD_TESTS "Build bigint tests" ${BIGINT_BUILD_TESTS_DEFAULT})
+
+if(BIGINT_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
