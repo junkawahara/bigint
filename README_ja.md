@@ -150,6 +150,7 @@ BigInt& operator>>=(std::size_t n);
 ```cpp
 std::string to_string() const;
 std::string get_str() const;     // to_string() の別名
+std::string to_hex_upper() const;
 
 std::ostream& operator<<(std::ostream& os, const BigInt& v);
 std::istream& operator>>(std::istream& is, BigInt& v);
