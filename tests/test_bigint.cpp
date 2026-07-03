@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <climits>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <string>
@@ -41,6 +42,36 @@ TEST(BigIntConstruct, FromUnsignedInt) {
     // Max unsigned int
     BigInt c(std::numeric_limits<unsigned int>::max());
     EXPECT_EQ(c.sign(), 1);
+}
+
+TEST(BigIntConstruct, FromLong) {
+    long positive = 123456789L;
+    BigInt a(positive);
+    EXPECT_EQ(a.to_string(), std::to_string(positive));
+
+    BigInt b(static_cast<long>(0));
+    EXPECT_TRUE(b.is_zero());
+
+    long min_value = std::numeric_limits<long>::min();
+    BigInt c(min_value);
+    EXPECT_EQ(c.to_string(), std::to_string(min_value));
+
+    long max_value = std::numeric_limits<long>::max();
+    BigInt d(max_value);
+    EXPECT_EQ(d.to_string(), std::to_string(max_value));
+}
+
+TEST(BigIntConstruct, FromUnsignedLong) {
+    unsigned long positive = 123456789UL;
+    BigInt a(positive);
+    EXPECT_EQ(a.to_string(), std::to_string(positive));
+
+    BigInt b(static_cast<unsigned long>(0));
+    EXPECT_TRUE(b.is_zero());
+
+    unsigned long max_value = std::numeric_limits<unsigned long>::max();
+    BigInt c(max_value);
+    EXPECT_EQ(c.to_string(), std::to_string(max_value));
 }
 
 TEST(BigIntConstruct, FromLongLong) {
