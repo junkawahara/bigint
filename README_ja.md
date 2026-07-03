@@ -190,7 +190,7 @@ make -j4
 ./tests/bigint_tests
 ```
 
-テストには [Google Test](https://github.com/google/googletest) (v1.14.0) を
+テストには [Google Test](https://github.com/google/googletest) (v1.12.1) を
 使用しており、CMake の `FetchContent` により自動的にダウンロードされます。
 
 ## 実装に関する補足
