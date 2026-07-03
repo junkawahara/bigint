@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.14)
 project(bigint LANGUAGES CXX)
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -9,6 +11,25 @@ add_library(bigint INTERFACE)
 target_include_directories(bigint INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
+)
+
+install(TARGETS bigint
+    EXPORT bigintTargets
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT bigintTargets
+    FILE bigintTargets.cmake
+    NAMESPACE bigint::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bigint
+)
+configure_file(
+    cmake/bigintConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/bigintConfig.cmake
+    @ONLY
+)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/bigintConfig.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bigint
 )
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
