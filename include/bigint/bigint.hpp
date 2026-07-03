@@ -793,11 +793,6 @@ private:
             for (std::size_t i = 0; i < result.limbs_.size(); ++i) {
                 result.limbs_[i] = ~result.limbs_[i];
             }
-            // Remove trailing 0xFFFFFFFF
-            while (!result.limbs_.empty() &&
-                   result.limbs_.back() == 0xFFFFFFFFU) {
-                result.limbs_.pop_back();
-            }
             // This was (magnitude - 1) complemented. So magnitude = complement + 1
             // Actually: we have ~(digits). The original number is -(~digits + 1)
             // So magnitude = ~digits + 1
