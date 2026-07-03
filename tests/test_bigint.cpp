@@ -364,9 +364,10 @@ TEST(BigIntString, StreamInput) {
 
 TEST(BigIntString, StreamInputInvalid) {
     std::istringstream iss("abc");
-    BigInt a;
+    BigInt a(123);
     iss >> a;
     EXPECT_TRUE(iss.fail());
+    EXPECT_EQ(a, BigInt(0));
 }
 
 // =============================================================

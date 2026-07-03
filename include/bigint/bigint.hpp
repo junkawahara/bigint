@@ -569,13 +569,15 @@ public:
 
     friend std::istream& operator>>(std::istream& is, BigInt& val) {
         std::string s;
-        is >> s;
-        if (is) {
-            try {
-                val = BigInt(s);
-            } catch (const std::invalid_argument&) {
-                is.setstate(std::ios::failbit);
-            }
+        if (!(is >> s)) {
+            val = BigInt();
+            return is;
+        }
+        try {
+            val = BigInt(s);
+        } catch (const std::invalid_argument&) {
+            val = BigInt();
+            is.setstate(std::ios::failbit);
         }
         return is;
     }
