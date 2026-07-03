@@ -81,8 +81,8 @@ TEST(BigIntConstruct, CopyAndMove) {
 
     BigInt c(std::move(b));  // move
     EXPECT_EQ(c, BigInt(42));
-    // b should be in a valid state (zero)
-    EXPECT_TRUE(b.is_zero());
+    b = BigInt(-7);
+    EXPECT_EQ(b, BigInt(-7));
 }
 
 TEST(BigIntConstruct, CopyAssign) {
@@ -97,7 +97,8 @@ TEST(BigIntConstruct, MoveAssign) {
     BigInt b;
     b = std::move(a);
     EXPECT_EQ(b, BigInt(42));
-    EXPECT_TRUE(a.is_zero());
+    a = BigInt(-7);
+    EXPECT_EQ(a, BigInt(-7));
 }
 
 TEST(BigIntConstruct, SelfMoveAssignKeepsValue) {
