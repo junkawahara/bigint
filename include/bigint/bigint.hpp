@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -324,6 +325,17 @@ public:
         return *this;
     }
 
+    template<typename Shift>
+    typename std::enable_if<
+        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
+        BigInt&>::type
+    operator<<=(Shift shift) {
+        if (shift < 0) {
+            throw std::invalid_argument("BigInt: negative left shift");
+        }
+        return *this <<= static_cast<std::size_t>(shift);
+    }
+
     BigInt& operator>>=(std::size_t shift) {
         if (is_zero() || shift == 0) return *this;
 
@@ -392,13 +404,44 @@ public:
         return *this;
     }
 
+    template<typename Shift>
+    typename std::enable_if<
+        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
+        BigInt&>::type
+    operator>>=(Shift shift) {
+        if (shift < 0) {
+            throw std::invalid_argument("BigInt: negative right shift");
+        }
+        return *this >>= static_cast<std::size_t>(shift);
+    }
+
     friend BigInt operator<<(const BigInt& a, std::size_t shift) {
         BigInt result(a);
         result <<= shift;
         return result;
     }
 
+    template<typename Shift>
+    friend typename std::enable_if<
+        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
+        BigInt>::type
+    operator<<(const BigInt& a, Shift shift) {
+        BigInt result(a);
+        result <<= shift;
+        return result;
+    }
+
     friend BigInt operator>>(const BigInt& a, std::size_t shift) {
+        BigInt result(a);
+        result >>= shift;
+        return result;
+    }
+
+    template<typename Shift>
+    friend typename std::enable_if<
+        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
+        BigInt>::type
+    operator>>(const BigInt& a, Shift shift) {
         BigInt result(a);
         result >>= shift;
         return result;

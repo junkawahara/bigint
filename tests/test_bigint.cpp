@@ -406,6 +406,17 @@ TEST(BigIntShift, RightShiftNegative) {
     EXPECT_EQ(BigInt(-8) >> 1, BigInt(-4));    // -8 >> 1 = -4
 }
 
+TEST(BigIntShift, NegativeShiftCountThrows) {
+    int negative_shift = -1;
+    BigInt a(1);
+    BigInt b(-8);
+
+    EXPECT_THROW(a <<= negative_shift, std::invalid_argument);
+    EXPECT_THROW(b >>= negative_shift, std::invalid_argument);
+    EXPECT_THROW(BigInt(1) << negative_shift, std::invalid_argument);
+    EXPECT_THROW(BigInt(-8) >> negative_shift, std::invalid_argument);
+}
+
 TEST(BigIntShift, RightShiftCrossLimb) {
     BigInt a(1);
     a <<= 64;  // = 2^64
