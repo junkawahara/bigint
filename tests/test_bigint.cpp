@@ -317,6 +317,18 @@ TEST(BigIntString, ToString) {
     EXPECT_EQ(BigInt(1000000000).to_string(), "1000000000");
 }
 
+TEST(BigIntString, ToHexUpper) {
+    BigInt two32(1);
+    two32 <<= 32;
+
+    EXPECT_EQ(BigInt(0).to_hex_upper(), "0");
+    EXPECT_EQ(BigInt(42).to_hex_upper(), "2A");
+    EXPECT_EQ(BigInt(-42).to_hex_upper(), "-2A");
+    EXPECT_EQ(BigInt(0xFFFFFFFFU).to_hex_upper(), "FFFFFFFF");
+    EXPECT_EQ(two32.to_hex_upper(), "100000000");
+    EXPECT_EQ((two32 + BigInt(0xABCD)).to_hex_upper(), "10000ABCD");
+}
+
 TEST(BigIntString, ToStringLLONGMIN) {
     BigInt a(LLONG_MIN);
     std::string expected = std::to_string(LLONG_MIN);
