@@ -415,6 +415,18 @@ TEST(BigIntShift, RightShiftNegative) {
     EXPECT_EQ(BigInt(-8) >> 1, BigInt(-4));    // -8 >> 1 = -4
 }
 
+TEST(BigIntShift, RightShiftNegativeLarge) {
+    BigInt two32(1);
+    two32 <<= 32;
+    BigInt two33(1);
+    two33 <<= 33;
+
+    EXPECT_EQ((-(two33 + BigInt(1))) >> 33, BigInt(-2));
+    EXPECT_EQ(BigInt(-1) >> 100, BigInt(-1));
+    EXPECT_EQ((-(two32 + BigInt(1))) >> 32, BigInt(-2));
+    EXPECT_EQ((-two32) >> 32, BigInt(-1));
+}
+
 TEST(BigIntShift, NegativeShiftCountThrows) {
     int negative_shift = -1;
     BigInt a(1);
