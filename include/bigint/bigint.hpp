@@ -771,7 +771,7 @@ private:
             for (std::size_t i = 0; i < tc.digits.size(); ++i) {
                 tc.digits[i] = ~tc.digits[i];
             }
-            // Remove trailing zeros (which were trailing 0xFFFFFFFF before
+            // Remove trailing 0xFFFFFFFF limbs (trailing zeros before
             // complement)
             while (!tc.digits.empty() && tc.digits.back() == 0xFFFFFFFFU) {
                 tc.digits.pop_back();
