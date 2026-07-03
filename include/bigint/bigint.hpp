@@ -152,9 +152,11 @@ public:
     // ---------------------------------------------------------------
     BigInt& operator=(const BigInt&) = default;
     BigInt& operator=(BigInt&& other) noexcept {
-        limbs_ = std::move(other.limbs_);
-        negative_ = other.negative_;
-        other.negative_ = false;
+        if (this != &other) {
+            limbs_ = std::move(other.limbs_);
+            negative_ = other.negative_;
+            other.negative_ = false;
+        }
         return *this;
     }
 

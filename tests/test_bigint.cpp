@@ -100,6 +100,13 @@ TEST(BigIntConstruct, MoveAssign) {
     EXPECT_TRUE(a.is_zero());
 }
 
+TEST(BigIntConstruct, SelfMoveAssignKeepsValue) {
+    BigInt a(-42);
+    BigInt& same = a;
+    a = std::move(same);
+    EXPECT_EQ(a, BigInt(-42));
+}
+
 TEST(BigIntUtility, Swap) {
     BigInt a(42);
     BigInt b(-99);
