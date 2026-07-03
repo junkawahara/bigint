@@ -495,6 +495,21 @@ TEST(BigIntBitwise, XorNegative) {
     EXPECT_EQ(BigInt(-42) ^ BigInt(0), BigInt(-42));
 }
 
+TEST(BigIntBitwise, MultiLimbNegative) {
+    BigInt two32(1);
+    two32 <<= 32;
+    BigInt neg_two32 = -two32;
+    BigInt low_mask = two32 - BigInt(1);
+
+    EXPECT_EQ(neg_two32 & BigInt(-1), neg_two32);
+    EXPECT_EQ(neg_two32 | BigInt(0), neg_two32);
+    EXPECT_EQ(neg_two32 ^ BigInt(0), neg_two32);
+
+    EXPECT_EQ(neg_two32 & low_mask, BigInt(0));
+    EXPECT_EQ(neg_two32 | low_mask, BigInt(-1));
+    EXPECT_EQ(neg_two32 ^ low_mask, BigInt(-1));
+}
+
 TEST(BigIntBitwise, DeMorganAnd) {
     BigInt a(12345);
     BigInt b(-6789);
