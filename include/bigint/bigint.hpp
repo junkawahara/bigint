@@ -538,11 +538,7 @@ public:
     // ---------------------------------------------------------------
     // Utility
     // ---------------------------------------------------------------
-    friend BigInt abs(const BigInt& x) {
-        BigInt result(x);
-        result.negative_ = false;
-        return result;
-    }
+    friend BigInt abs(const BigInt& x);
 
     int sign() const {
         if (is_zero()) return 0;
@@ -872,7 +868,11 @@ private:
 // Free functions
 // ---------------------------------------------------------------
 inline void swap(BigInt& a, BigInt& b) noexcept { a.swap(b); }
-// abs() is defined as a friend inside the class body (found via ADL)
+inline BigInt abs(const BigInt& x) {
+    BigInt result(x);
+    result.negative_ = false;
+    return result;
+}
 
 // ---------------------------------------------------------------
 // uniform_random: generate uniform random BigInt in [0, upper)
