@@ -26,7 +26,7 @@ public:
         if (value == 0) return;
         if (value < 0) {
             negative_ = true;
-            // handle INT_MIN: cast to unsigned first
+            // handle INT_MIN: widen before negating
             uint32_t abs_val = static_cast<uint32_t>(
                 -static_cast<int64_t>(value));
             limbs_.push_back(abs_val);
