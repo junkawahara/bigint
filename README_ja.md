@@ -163,8 +163,9 @@ int sign() const;                 // -1, 0, 1 のいずれかを返す
 bool is_zero() const;
 explicit operator bool() const;   // 非ゼロなら true
 
-friend BigInt abs(const BigInt& v);
-friend void swap(BigInt& a, BigInt& b) noexcept;
+void swap(BigInt& other) noexcept;
+BigInt abs(const BigInt& v);
+void swap(BigInt& a, BigInt& b) noexcept;
 ```
 
 ### 乱数生成

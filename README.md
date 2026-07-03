@@ -163,8 +163,9 @@ int sign() const;                 // Returns -1, 0, or 1
 bool is_zero() const;
 explicit operator bool() const;   // true if non-zero
 
-friend BigInt abs(const BigInt& v);
-friend void swap(BigInt& a, BigInt& b) noexcept;
+void swap(BigInt& other) noexcept;
+BigInt abs(const BigInt& v);
+void swap(BigInt& a, BigInt& b) noexcept;
 ```
 
 ### Random Number Generation
