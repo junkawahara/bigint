@@ -514,8 +514,7 @@ public:
         while (!tmp.is_zero()) {
             uint32_t remainder = tmp.divmod_single(base);
             std::string chunk = std::to_string(remainder);
-            // Pad to 9 digits (except for the last chunk which is the
-            // most significant)
+            // Pad each chunk to 9 digits; leading zeros are stripped below.
             while (chunk.size() < 9) {
                 chunk = "0" + chunk;
             }
