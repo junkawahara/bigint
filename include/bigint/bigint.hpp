@@ -15,6 +15,49 @@
 
 namespace bigint {
 
+namespace detail {
+
+// A shift count needs an explicit sign check when it can hold a negative
+// value: signed integers, and unscoped enumerations (which convert to
+// std::size_t on their own and would otherwise wrap into a huge count).
+// Scoped enumerations have no such conversion and stay ill-formed.
+template<typename T>
+struct needs_shift_sign_check
+    : std::integral_constant<bool,
+          (std::is_integral<T>::value && std::is_signed<T>::value) ||
+          (std::is_enum<T>::value &&
+           std::is_convertible<T, std::size_t>::value)> {};
+
+template<typename T>
+typename std::enable_if<
+    std::is_integral<T>::value && std::is_signed<T>::value,
+    std::size_t>::type
+to_shift_count(T shift, const char* message) {
+    if (shift < 0) {
+        throw std::invalid_argument(message);
+    }
+    return static_cast<std::size_t>(shift);
+}
+
+template<typename T>
+typename std::enable_if<
+    std::is_integral<T>::value && std::is_unsigned<T>::value,
+    std::size_t>::type
+to_shift_count(T shift, const char*) {
+    return static_cast<std::size_t>(shift);
+}
+
+// Enumerations are checked through their underlying type, so a negative
+// enumerator hits the signed overload above.
+template<typename T>
+typename std::enable_if<std::is_enum<T>::value, std::size_t>::type
+to_shift_count(T shift, const char* message) {
+    return to_shift_count(
+        static_cast<typename std::underlying_type<T>::type>(shift), message);
+}
+
+} // namespace detail
+
 class BigInt {
 public:
     // ---------------------------------------------------------------
@@ -22,52 +65,24 @@ public:
     // ---------------------------------------------------------------
     BigInt() : limbs_(), negative_(false) {}
 
-    BigInt(int value) : limbs_(), negative_(false) {
-        if (value == 0) return;
-        if (value < 0) {
-            negative_ = true;
-            // handle INT_MIN: widen before negating
-            uint32_t abs_val = static_cast<uint32_t>(
-                -static_cast<int64_t>(value));
-            limbs_.push_back(abs_val);
-        } else {
-            limbs_.push_back(static_cast<uint32_t>(value));
-        }
-    }
-
+    // The built-in integer types have standard-mandated minimum widths but
+    // no maximum, so every constructor below extracts limbs until the value
+    // is exhausted instead of assuming 32 or 64 bits.
+    BigInt(int value) : limbs_(), negative_(false) { init_signed(value); }
     BigInt(unsigned int value) : limbs_(), negative_(false) {
-        if (value != 0) {
-            limbs_.push_back(static_cast<uint32_t>(value));
-        }
+        init_unsigned(value);
     }
 
-    BigInt(long value) : BigInt(static_cast<long long>(value)) {}
-    BigInt(unsigned long value) : BigInt(static_cast<unsigned long long>(value)) {}
+    BigInt(long value) : limbs_(), negative_(false) { init_signed(value); }
+    BigInt(unsigned long value) : limbs_(), negative_(false) {
+        init_unsigned(value);
+    }
 
     BigInt(long long value) : limbs_(), negative_(false) {
-        if (value == 0) return;
-        unsigned long long abs_val;
-        if (value < 0) {
-            negative_ = true;
-            abs_val = static_cast<unsigned long long>(
-                -(static_cast<long long>(value + 1)) ) + 1ULL;
-        } else {
-            abs_val = static_cast<unsigned long long>(value);
-        }
-        limbs_.push_back(static_cast<uint32_t>(abs_val & 0xFFFFFFFFULL));
-        uint32_t hi = static_cast<uint32_t>(abs_val >> 32);
-        if (hi != 0) {
-            limbs_.push_back(hi);
-        }
+        init_signed(value);
     }
-
     BigInt(unsigned long long value) : limbs_(), negative_(false) {
-        if (value == 0) return;
-        limbs_.push_back(static_cast<uint32_t>(value & 0xFFFFFFFFULL));
-        uint32_t hi = static_cast<uint32_t>(value >> 32);
-        if (hi != 0) {
-            limbs_.push_back(hi);
-        }
+        init_unsigned(value);
     }
 
     explicit BigInt(const std::string& str) : limbs_(), negative_(false) {
@@ -118,13 +133,14 @@ public:
             if (chunk_size == 0) chunk_size = 9;
 
             // Parse the chunk
-            uint32_t chunk = 0;
+            std::uint32_t chunk = 0;
             for (std::size_t j = 0; j < chunk_size; ++j) {
-                chunk = chunk * 10 + static_cast<uint32_t>(digits[i + j] - '0');
+                chunk = chunk * 10 +
+                        static_cast<std::uint32_t>(digits[i + j] - '0');
             }
 
             // Compute multiplier: 10^chunk_size
-            uint32_t multiplier = 1;
+            std::uint32_t multiplier = 1;
             for (std::size_t j = 0; j < chunk_size; ++j) {
                 multiplier *= 10;
             }
@@ -327,13 +343,10 @@ public:
 
     template<typename Shift>
     typename std::enable_if<
-        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
-        BigInt&>::type
+        detail::needs_shift_sign_check<Shift>::value, BigInt&>::type
     operator<<=(Shift shift) {
-        if (shift < 0) {
-            throw std::invalid_argument("BigInt: negative left shift");
-        }
-        return *this <<= static_cast<std::size_t>(shift);
+        return *this <<= detail::to_shift_count(
+            shift, "BigInt: negative left shift");
     }
 
     BigInt& operator>>=(std::size_t shift) {
@@ -354,7 +367,7 @@ public:
                 }
             }
             if (!round_down && bit_shift > 0 && limb_shift < limbs_.size()) {
-                uint32_t mask = (1U << bit_shift) - 1U;
+                std::uint32_t mask = (1U << bit_shift) - 1U;
                 if (limbs_[limb_shift] & mask) {
                     round_down = true;
                 }
@@ -406,13 +419,10 @@ public:
 
     template<typename Shift>
     typename std::enable_if<
-        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
-        BigInt&>::type
+        detail::needs_shift_sign_check<Shift>::value, BigInt&>::type
     operator>>=(Shift shift) {
-        if (shift < 0) {
-            throw std::invalid_argument("BigInt: negative right shift");
-        }
-        return *this >>= static_cast<std::size_t>(shift);
+        return *this >>= detail::to_shift_count(
+            shift, "BigInt: negative right shift");
     }
 
     friend BigInt operator<<(const BigInt& a, std::size_t shift) {
@@ -423,8 +433,7 @@ public:
 
     template<typename Shift>
     friend typename std::enable_if<
-        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
-        BigInt>::type
+        detail::needs_shift_sign_check<Shift>::value, BigInt>::type
     operator<<(const BigInt& a, Shift shift) {
         BigInt result(a);
         result <<= shift;
@@ -439,8 +448,7 @@ public:
 
     template<typename Shift>
     friend typename std::enable_if<
-        std::is_integral<Shift>::value && std::is_signed<Shift>::value,
-        BigInt>::type
+        detail::needs_shift_sign_check<Shift>::value, BigInt>::type
     operator>>(const BigInt& a, Shift shift) {
         BigInt result(a);
         result >>= shift;
@@ -509,10 +517,10 @@ public:
         tmp.negative_ = false;
 
         std::string result;
-        const uint32_t base = 1000000000U; // 10^9
+        const std::uint32_t base = 1000000000U; // 10^9
 
         while (!tmp.is_zero()) {
-            uint32_t remainder = tmp.divmod_single(base);
+            std::uint32_t remainder = tmp.divmod_single(base);
             std::string chunk = std::to_string(remainder);
             // Pad each chunk to 9 digits; leading zeros are stripped below.
             while (chunk.size() < 9) {
@@ -539,12 +547,12 @@ public:
         const char* hex_digits = "0123456789ABCDEF";
         std::string result;
 
-        // limbs_ is little-endian uint32_t; iterate from MSB to LSB
+        // limbs_ is little-endian std::uint32_t; iterate from MSB to LSB
         bool leading = true;
         for (std::size_t i = limbs_.size(); i > 0; --i) {
-            uint32_t limb = limbs_[i - 1];
+            std::uint32_t limb = limbs_[i - 1];
             for (int nibble = 7; nibble >= 0; --nibble) {
-                uint32_t d = (limb >> (nibble * 4)) & 0xFU;
+                std::uint32_t d = (limb >> (nibble * 4)) & 0xFU;
                 if (leading && d == 0) continue;
                 leading = false;
                 result += hex_digits[d];
@@ -603,8 +611,39 @@ public:
     }
 
 private:
-    std::vector<uint32_t> limbs_; // little-endian
-    bool negative_;               // false for zero
+    std::vector<std::uint32_t> limbs_; // little-endian
+    bool negative_;                    // false for zero
+
+    // ---------------------------------------------------------------
+    // init_unsigned: build the magnitude from an unsigned value of any
+    // width, 32 bits at a time. The shift is done in two steps so that it
+    // stays well-defined when the type is exactly 32 bits wide.
+    // ---------------------------------------------------------------
+    template<typename U>
+    void init_unsigned(U value) {
+        while (value != 0) {
+            limbs_.push_back(static_cast<std::uint32_t>(
+                value & static_cast<U>(0xFFFFFFFFU)));
+            value = static_cast<U>(value >> 16);
+            value = static_cast<U>(value >> 16);
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // init_signed: store |value| without ever negating a signed value,
+    // which would overflow for the most negative one.
+    // ---------------------------------------------------------------
+    template<typename S>
+    void init_signed(S value) {
+        typedef typename std::make_unsigned<S>::type U;
+        U magnitude = static_cast<U>(value);
+        if (value < 0) {
+            negative_ = true;
+            // Modular negation on the unsigned type is well-defined.
+            magnitude = static_cast<U>(static_cast<U>(0) - magnitude);
+        }
+        init_unsigned(magnitude);
+    }
 
     // ---------------------------------------------------------------
     // normalize: remove trailing zero limbs, fix zero sign
@@ -641,16 +680,17 @@ private:
         std::size_t max_size = std::max(a.limbs_.size(), b.limbs_.size());
         result.limbs_.resize(max_size + 1, 0);
 
-        uint64_t carry = 0;
+        std::uint64_t carry = 0;
         for (std::size_t i = 0; i < max_size || carry; ++i) {
-            uint64_t sum = carry;
+            std::uint64_t sum = carry;
             if (i < a.limbs_.size()) sum += a.limbs_[i];
             if (i < b.limbs_.size()) sum += b.limbs_[i];
             if (i < result.limbs_.size()) {
-                result.limbs_[i] = static_cast<uint32_t>(sum & 0xFFFFFFFFULL);
+                result.limbs_[i] =
+                    static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL);
             } else {
                 result.limbs_.push_back(
-                    static_cast<uint32_t>(sum & 0xFFFFFFFFULL));
+                    static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL));
             }
             carry = sum >> 32;
         }
@@ -665,19 +705,20 @@ private:
         BigInt result;
         result.limbs_.resize(a.limbs_.size(), 0);
 
-        int64_t borrow = 0;
+        std::int64_t borrow = 0;
         for (std::size_t i = 0; i < a.limbs_.size(); ++i) {
-            int64_t diff = static_cast<int64_t>(a.limbs_[i]) - borrow;
+            std::int64_t diff =
+                static_cast<std::int64_t>(a.limbs_[i]) - borrow;
             if (i < b.limbs_.size()) {
-                diff -= static_cast<int64_t>(b.limbs_[i]);
+                diff -= static_cast<std::int64_t>(b.limbs_[i]);
             }
             if (diff < 0) {
-                diff += static_cast<int64_t>(1ULL << 32);
+                diff += static_cast<std::int64_t>(1ULL << 32);
                 borrow = 1;
             } else {
                 borrow = 0;
             }
-            result.limbs_[i] = static_cast<uint32_t>(diff);
+            result.limbs_[i] = static_cast<std::uint32_t>(diff);
         }
         result.normalize();
         return result;
@@ -693,23 +734,23 @@ private:
         result.limbs_.resize(a.limbs_.size() + b.limbs_.size(), 0);
 
         for (std::size_t i = 0; i < a.limbs_.size(); ++i) {
-            uint64_t carry = 0;
+            std::uint64_t carry = 0;
             for (std::size_t j = 0; j < b.limbs_.size(); ++j) {
-                uint64_t prod =
-                    static_cast<uint64_t>(a.limbs_[i]) *
-                    static_cast<uint64_t>(b.limbs_[j]) +
+                std::uint64_t prod =
+                    static_cast<std::uint64_t>(a.limbs_[i]) *
+                    static_cast<std::uint64_t>(b.limbs_[j]) +
                     result.limbs_[i + j] + carry;
                 result.limbs_[i + j] =
-                    static_cast<uint32_t>(prod & 0xFFFFFFFFULL);
+                    static_cast<std::uint32_t>(prod & 0xFFFFFFFFULL);
                 carry = prod >> 32;
             }
             // Propagate remaining carry
             for (std::size_t k = i + b.limbs_.size();
                  carry && k < result.limbs_.size(); ++k) {
-                uint64_t sum =
-                    static_cast<uint64_t>(result.limbs_[k]) + carry;
+                std::uint64_t sum =
+                    static_cast<std::uint64_t>(result.limbs_[k]) + carry;
                 result.limbs_[k] =
-                    static_cast<uint32_t>(sum & 0xFFFFFFFFULL);
+                    static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL);
                 carry = sum >> 32;
             }
         }
@@ -718,34 +759,34 @@ private:
     }
 
     // ---------------------------------------------------------------
-    // divmod_single: divide by single uint32_t, return remainder
+    // divmod_single: divide by single std::uint32_t, return remainder
     // Used internally for to_string()
     // ---------------------------------------------------------------
-    uint32_t divmod_single(uint32_t divisor) {
-        uint64_t remainder = 0;
+    std::uint32_t divmod_single(std::uint32_t divisor) {
+        std::uint64_t remainder = 0;
         for (std::size_t i = limbs_.size(); i > 0; --i) {
-            uint64_t cur = (remainder << 32) | limbs_[i - 1];
-            limbs_[i - 1] = static_cast<uint32_t>(cur / divisor);
+            std::uint64_t cur = (remainder << 32) | limbs_[i - 1];
+            limbs_[i - 1] = static_cast<std::uint32_t>(cur / divisor);
             remainder = cur % divisor;
         }
         normalize();
-        return static_cast<uint32_t>(remainder);
+        return static_cast<std::uint32_t>(remainder);
     }
 
     // ---------------------------------------------------------------
     // mul_single_add: this = this * multiplier + addend
     // Used internally for string constructor
     // ---------------------------------------------------------------
-    void mul_single_add(uint32_t multiplier, uint32_t addend) {
-        uint64_t carry = addend;
+    void mul_single_add(std::uint32_t multiplier, std::uint32_t addend) {
+        std::uint64_t carry = addend;
         for (std::size_t i = 0; i < limbs_.size(); ++i) {
-            uint64_t prod =
-                static_cast<uint64_t>(limbs_[i]) * multiplier + carry;
-            limbs_[i] = static_cast<uint32_t>(prod & 0xFFFFFFFFULL);
+            std::uint64_t prod =
+                static_cast<std::uint64_t>(limbs_[i]) * multiplier + carry;
+            limbs_[i] = static_cast<std::uint32_t>(prod & 0xFFFFFFFFULL);
             carry = prod >> 32;
         }
         if (carry) {
-            limbs_.push_back(static_cast<uint32_t>(carry));
+            limbs_.push_back(static_cast<std::uint32_t>(carry));
         }
     }
 
@@ -753,14 +794,14 @@ private:
     // add_one_to_magnitude: |this| += 1
     // ---------------------------------------------------------------
     void add_one_to_magnitude() {
-        uint64_t carry = 1;
+        std::uint64_t carry = 1;
         for (std::size_t i = 0; i < limbs_.size() && carry; ++i) {
-            uint64_t sum = static_cast<uint64_t>(limbs_[i]) + carry;
-            limbs_[i] = static_cast<uint32_t>(sum & 0xFFFFFFFFULL);
+            std::uint64_t sum = static_cast<std::uint64_t>(limbs_[i]) + carry;
+            limbs_[i] = static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL);
             carry = sum >> 32;
         }
         if (carry) {
-            limbs_.push_back(static_cast<uint32_t>(carry));
+            limbs_.push_back(static_cast<std::uint32_t>(carry));
         }
     }
 
@@ -786,7 +827,7 @@ private:
     // Returns pair: (limbs in two's complement, is_negative)
     // For negative x: two's complement of magnitude
     struct TwosComplement {
-        std::vector<uint32_t> digits;
+        std::vector<std::uint32_t> digits;
         bool infinite_ones; // true if conceptually infinite 1s above
     };
 
@@ -822,7 +863,7 @@ private:
     }
 
     static BigInt from_twos_complement(
-        const std::vector<uint32_t>& digits, bool negative) {
+        const std::vector<std::uint32_t>& digits, bool negative) {
         BigInt result;
         if (!negative) {
             result.limbs_ = digits;
@@ -871,12 +912,12 @@ private:
             max_size = std::max(max_size, std::size_t(1));
         }
 
-        std::vector<uint32_t> result_digits(max_size);
+        std::vector<std::uint32_t> result_digits(max_size);
 
         for (std::size_t i = 0; i < max_size; ++i) {
-            uint32_t da = (i < ta.digits.size()) ? ta.digits[i] :
+            std::uint32_t da = (i < ta.digits.size()) ? ta.digits[i] :
                           (ta.infinite_ones ? 0xFFFFFFFFU : 0U);
-            uint32_t db = (i < tb.digits.size()) ? tb.digits[i] :
+            std::uint32_t db = (i < tb.digits.size()) ? tb.digits[i] :
                           (tb.infinite_ones ? 0xFFFFFFFFU : 0U);
 
             switch (op) {
@@ -895,7 +936,7 @@ private:
     std::size_t bit_length() const {
         if (is_zero()) return 0;
         std::size_t bits = (limbs_.size() - 1) * 32;
-        uint32_t top = limbs_.back();
+        std::uint32_t top = limbs_.back();
         while (top > 0) {
             ++bits;
             top >>= 1;
@@ -931,12 +972,12 @@ BigInt uniform_random(const BigInt& upper, RNG& rng) {
     std::size_t bits = upper.bit_length();
     std::size_t num_limbs = (bits + 31) / 32;
     std::size_t top_bits = bits % 32;
-    uint32_t top_mask = (top_bits == 0) ? 0xFFFFFFFFU :
+    std::uint32_t top_mask = (top_bits == 0) ? 0xFFFFFFFFU :
                         ((1U << top_bits) - 1U);
 
     // Use a uniform distribution for each 32-bit limb
-    std::uniform_int_distribution<uint32_t> dist(
-        0, std::numeric_limits<uint32_t>::max());
+    std::uniform_int_distribution<std::uint32_t> dist(
+        0, std::numeric_limits<std::uint32_t>::max());
 
     BigInt result;
     result.limbs_.resize(num_limbs);
