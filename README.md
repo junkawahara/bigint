@@ -14,7 +14,7 @@ large integer arithmetic without external dependencies.
 - **No external dependencies** -- uses only the C++ standard library
 - **Sign-magnitude representation** with little-endian 32-bit limbs
 - **Arbitrary precision** -- limited only by available memory
-- **Full operator support** -- arithmetic, comparison, bitwise, and shift operators
+- **Operator support** -- addition, subtraction, multiplication, comparison, bitwise, and shift operators (division and modulo are not provided)
 - **Correct negative semantics** -- bitwise operations use two's complement interpretation; right shift is arithmetic (rounds toward -infinity)
 - **String I/O** -- decimal string parsing and output
 - **Random number generation** -- uniform random BigInt via rejection sampling
@@ -65,7 +65,7 @@ target_link_libraries(your_target PRIVATE bigint)
 include(FetchContent)
 FetchContent_Declare(
     bigint
-    GIT_REPOSITORY https://github.com/<user>/bigint.git
+    GIT_REPOSITORY https://github.com/junkawahara/bigint.git
     GIT_TAG main
 )
 FetchContent_MakeAvailable(bigint)
@@ -145,6 +145,9 @@ BigInt& operator<<=(std::size_t n);
 BigInt& operator>>=(std::size_t n);
 ```
 
+A shift count may also be given as a signed integer or an unscoped
+enumeration; a negative count throws `std::invalid_argument`.
+
 ### String Conversion
 
 ```cpp
@@ -179,6 +182,8 @@ BigInt uniform_random(const BigInt& upper, RNG& rng);
 Example:
 
 ```cpp
+using bigint::BigInt;
+
 std::mt19937 rng(42);
 BigInt r = bigint::uniform_random(BigInt("1000000000000000000000"), rng);
 ```
@@ -195,12 +200,19 @@ make -j4
 Tests use [Google Test](https://github.com/google/googletest) (v1.12.1),
 which is automatically downloaded via CMake `FetchContent`.
 
+Tests are built by default only when bigint is the top-level project; set
+`BIGINT_BUILD_TESTS=ON` to build them from a parent project. In that case
+the parent must also call `enable_testing()` (or `include(CTest)`) at its
+own top level, otherwise `ctest` run from the parent build directory finds
+no tests -- CMake only registers tests with the directory tree in which
+testing was enabled.
+
 ## Implementation Notes
 
 | Property | Details |
 |---|---|
 | Representation | Sign-magnitude |
-| Limb type | `uint32_t` |
+| Limb type | `std::uint32_t` |
 | Limb order | Little-endian (least significant first) |
 | Addition / Subtraction | O(n) |
 | Multiplication | O(n * m), schoolbook algorithm |

@@ -14,7 +14,7 @@ GMP の軽量な代替として開発されました。
 - **外部依存なし** -- C++ 標準ライブラリのみを使用
 - **符号・絶対値表現** -- リトルエンディアンの 32 ビット limb 配列で格納
 - **任意精度** -- 利用可能なメモリのみが制限
-- **完全な演算子サポート** -- 算術、比較、ビット演算、シフト演算子を提供
+- **演算子サポート** -- 加算・減算・乗算、比較、ビット演算、シフト演算子を提供（除算・剰余は提供しません）
 - **負数の正しいセマンティクス** -- ビット演算は2の補数として解釈。右シフトは算術シフト（-infinity 方向への丸め）
 - **文字列入出力** -- 10 進数文字列の解析と出力
 - **乱数生成** -- 棄却サンプリングによる一様乱数の BigInt 生成
@@ -65,7 +65,7 @@ target_link_libraries(your_target PRIVATE bigint)
 include(FetchContent)
 FetchContent_Declare(
     bigint
-    GIT_REPOSITORY https://github.com/<user>/bigint.git
+    GIT_REPOSITORY https://github.com/junkawahara/bigint.git
     GIT_TAG main
 )
 FetchContent_MakeAvailable(bigint)
@@ -145,6 +145,9 @@ BigInt& operator<<=(std::size_t n);
 BigInt& operator>>=(std::size_t n);
 ```
 
+シフト量は符号付き整数やスコープなし列挙型でも指定できます。負のシフト量を
+渡した場合は `std::invalid_argument` を送出します。
+
 ### 文字列変換
 
 ```cpp
@@ -179,6 +182,8 @@ BigInt uniform_random(const BigInt& upper, RNG& rng);
 使用例:
 
 ```cpp
+using bigint::BigInt;
+
 std::mt19937 rng(42);
 BigInt r = bigint::uniform_random(BigInt("1000000000000000000000"), rng);
 ```
@@ -195,12 +200,19 @@ make -j4
 テストには [Google Test](https://github.com/google/googletest) (v1.12.1) を
 使用しており、CMake の `FetchContent` により自動的にダウンロードされます。
 
+テストが既定でビルドされるのは bigint がトップレベルプロジェクトの場合のみ
+です。親プロジェクトからビルドするには `BIGINT_BUILD_TESTS=ON` を指定します。
+その際は親プロジェクト側でも `enable_testing()`（または `include(CTest)`）を
+トップレベルで呼び出してください。呼び出さない場合、親のビルドディレクトリで
+`ctest` を実行してもテストは 1 件も見つかりません（CMake はテストを有効化した
+ディレクトリツリーにのみテストを登録するためです）。
+
 ## 実装に関する補足
 
 | 項目 | 内容 |
 |---|---|
 | 内部表現 | 符号・絶対値（sign-magnitude） |
-| limb の型 | `uint32_t` |
+| limb の型 | `std::uint32_t` |
 | limb の順序 | リトルエンディアン（最下位 limb が先頭） |
 | 加算・減算 | O(n) |
 | 乗算 | O(n * m)、筆算アルゴリズム |
