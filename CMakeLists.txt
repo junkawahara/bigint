@@ -10,9 +10,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(bigint INTERFACE)
 target_include_directories(bigint INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>
 )
 
+# Declare C++11 as a usage requirement so that consumers (including the
+# installed package) are compiled with it, whatever their own default is.
+target_compile_features(bigint INTERFACE cxx_std_11)
+
+# The install interface include directory comes from INCLUDES DESTINATION,
+# so that it follows CMAKE_INSTALL_INCLUDEDIR instead of a hard-coded path.
 install(TARGETS bigint
     EXPORT bigintTargets
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
