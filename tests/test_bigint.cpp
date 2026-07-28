@@ -4,6 +4,7 @@
 #include <climits>
 #include <limits>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -24,24 +25,39 @@ TEST(BigIntConstruct, FromInt) {
     BigInt a(42);
     EXPECT_FALSE(a.is_zero());
     EXPECT_EQ(a.sign(), 1);
+    EXPECT_EQ(a.to_string(), "42");
 
     BigInt b(-42);
     EXPECT_EQ(b.sign(), -1);
+    EXPECT_EQ(b.to_string(), "-42");
 
     BigInt c(0);
     EXPECT_TRUE(c.is_zero());
+    EXPECT_EQ(c.to_string(), "0");
+
+    int min_value = std::numeric_limits<int>::min();
+    BigInt d(min_value);
+    EXPECT_EQ(d.sign(), -1);
+    EXPECT_EQ(d.to_string(), std::to_string(min_value));
+
+    int max_value = std::numeric_limits<int>::max();
+    BigInt e(max_value);
+    EXPECT_EQ(e.to_string(), std::to_string(max_value));
 }
 
 TEST(BigIntConstruct, FromUnsignedInt) {
     BigInt a(42u);
     EXPECT_EQ(a.sign(), 1);
+    EXPECT_EQ(a.to_string(), "42");
 
     BigInt b(0u);
     EXPECT_TRUE(b.is_zero());
 
     // Max unsigned int
-    BigInt c(std::numeric_limits<unsigned int>::max());
+    unsigned int max_value = std::numeric_limits<unsigned int>::max();
+    BigInt c(max_value);
     EXPECT_EQ(c.sign(), 1);
+    EXPECT_EQ(c.to_string(), std::to_string(max_value));
 }
 
 TEST(BigIntConstruct, FromLong) {
@@ -77,32 +93,53 @@ TEST(BigIntConstruct, FromUnsignedLong) {
 TEST(BigIntConstruct, FromLongLong) {
     BigInt a(1234567890123LL);
     EXPECT_EQ(a.sign(), 1);
+    EXPECT_EQ(a.to_string(), "1234567890123");
 
     BigInt b(-1234567890123LL);
     EXPECT_EQ(b.sign(), -1);
+    EXPECT_EQ(b.to_string(), "-1234567890123");
 
     BigInt c(0LL);
     EXPECT_TRUE(c.is_zero());
 
     // LLONG_MIN edge case
-    BigInt d(LLONG_MIN);
+    long long min_value = std::numeric_limits<long long>::min();
+    BigInt d(min_value);
     EXPECT_EQ(d.sign(), -1);
+    EXPECT_EQ(d.to_string(), std::to_string(min_value));
 
     // LLONG_MAX
-    BigInt e(LLONG_MAX);
+    long long max_value = std::numeric_limits<long long>::max();
+    BigInt e(max_value);
     EXPECT_EQ(e.sign(), 1);
+    EXPECT_EQ(e.to_string(), std::to_string(max_value));
+
+    // Values straddling the 32-bit limb boundary
+    EXPECT_EQ(BigInt(4294967296LL).to_hex_upper(), "100000000");
+    EXPECT_EQ(BigInt(-4294967296LL).to_hex_upper(), "-100000000");
 }
 
 TEST(BigIntConstruct, FromUnsignedLongLong) {
     BigInt a(1234567890123ULL);
     EXPECT_EQ(a.sign(), 1);
+    EXPECT_EQ(a.to_string(), "1234567890123");
 
     BigInt b(0ULL);
     EXPECT_TRUE(b.is_zero());
+    EXPECT_EQ(b.to_string(), "0");
 
-    // ULLONG_MAX
-    BigInt c(ULLONG_MAX);
+    // Limb boundary: 2^32-1 fits in one limb, 2^32 needs two
+    EXPECT_EQ(BigInt(4294967295ULL).to_string(), "4294967295");
+    EXPECT_EQ(BigInt(4294967295ULL).to_hex_upper(), "FFFFFFFF");
+    EXPECT_EQ(BigInt(4294967296ULL).to_string(), "4294967296");
+    EXPECT_EQ(BigInt(4294967296ULL).to_hex_upper(), "100000000");
+
+    // ULLONG_MAX: the top bit must survive
+    unsigned long long max_value =
+        std::numeric_limits<unsigned long long>::max();
+    BigInt c(max_value);
     EXPECT_EQ(c.sign(), 1);
+    EXPECT_EQ(c.to_string(), std::to_string(max_value));
 }
 
 TEST(BigIntConstruct, CopyAndMove) {
@@ -504,6 +541,33 @@ TEST(BigIntShift, NegativeShiftCountThrows) {
     EXPECT_THROW(BigInt(-8) >> negative_shift, std::invalid_argument);
 }
 
+// Unscoped enums convert to std::size_t on their own, so they would bypass
+// a check that only looks at signed integral types.
+enum NegativeEnumShift { negative_enum_shift = -1 };
+
+TEST(BigIntShift, NegativeEnumShiftCountThrows) {
+    BigInt a(1);
+    BigInt b(-8);
+
+    EXPECT_THROW(a <<= negative_enum_shift, std::invalid_argument);
+    EXPECT_THROW(b >>= negative_enum_shift, std::invalid_argument);
+    EXPECT_THROW(BigInt(1) << negative_enum_shift, std::invalid_argument);
+    EXPECT_THROW(BigInt(-8) >> negative_enum_shift, std::invalid_argument);
+}
+
+enum PositiveEnumShift { positive_enum_shift = 3 };
+
+TEST(BigIntShift, EnumShiftCountWorks) {
+    EXPECT_EQ(BigInt(1) << positive_enum_shift, BigInt(8));
+    EXPECT_EQ(BigInt(64) >> positive_enum_shift, BigInt(8));
+
+    BigInt a(1);
+    a <<= positive_enum_shift;
+    EXPECT_EQ(a, BigInt(8));
+    a >>= positive_enum_shift;
+    EXPECT_EQ(a, BigInt(1));
+}
+
 TEST(BigIntShift, RightShiftCrossLimb) {
     BigInt a(1);
     a <<= 64;  // = 2^64
@@ -649,6 +713,52 @@ TEST(BigIntRandom, LargeUpper) {
         BigInt r = bigint::uniform_random(upper, rng);
         EXPECT_GE(r, BigInt(0));
         EXPECT_LT(r, upper);
+    }
+}
+
+TEST(BigIntRandom, ProducesVariedValues) {
+    // An implementation that always returned the same value (0, say) would
+    // satisfy the range checks above, so pin down that the result actually
+    // varies and that the high bits are not silently cleared.
+    std::mt19937_64 rng(2024);
+    BigInt upper(std::string("100000000000000000000"));  // 10^20
+    std::set<std::string> seen;
+    BigInt largest(0);
+
+    for (int i = 0; i < 200; ++i) {
+        BigInt r = bigint::uniform_random(upper, rng);
+        ASSERT_GE(r, BigInt(0));
+        ASSERT_LT(r, upper);
+        seen.insert(r.to_string());
+        if (r > largest) largest = r;
+    }
+
+    EXPECT_GT(seen.size(), static_cast<std::size_t>(100));
+    // With 200 draws, all of them landing below upper/2 has probability
+    // 2^-200 for a correct generator.
+    EXPECT_GT(largest, upper >> 1);
+}
+
+TEST(BigIntRandom, DistributionIsRoughlyUniform) {
+    // upper = 5 needs 3 bits, so 3 of the 8 maskable values are rejected:
+    // this exercises the rejection path and would expose a biased fallback
+    // such as taking a remainder instead of resampling.
+    std::mt19937_64 rng(7);
+    const int kSamples = 5000;
+    int counts[5] = {0, 0, 0, 0, 0};
+
+    for (int i = 0; i < kSamples; ++i) {
+        BigInt r = bigint::uniform_random(BigInt(5), rng);
+        ASSERT_GE(r, BigInt(0));
+        ASSERT_LT(r, BigInt(5));
+        ++counts[std::stoi(r.to_string())];
+    }
+
+    // Expected 1000 per value with a standard deviation of about 28, so
+    // these bounds only fire for a genuinely skewed distribution.
+    for (int value = 0; value < 5; ++value) {
+        EXPECT_GT(counts[value], 800) << "value " << value;
+        EXPECT_LT(counts[value], 1200) << "value " << value;
     }
 }
 
