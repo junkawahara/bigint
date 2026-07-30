@@ -1,3 +1,27 @@
+// BigInt -- a header-only arbitrary-precision integer library for C++11.
+//
+// MIT License
+//
+// Copyright (c) 2026 Jun Kawahara
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 #ifndef BIGINT_BIGINT_HPP
 #define BIGINT_BIGINT_HPP
 
@@ -17,16 +41,34 @@ namespace bigint {
 
 namespace detail {
 
-// A shift count needs an explicit sign check when it can hold a negative
-// value: signed integers, and unscoped enumerations (which convert to
-// std::size_t on their own and would otherwise wrap into a huge count).
-// Scoped enumerations have no such conversion and stay ill-formed.
+// Shift counts are std::size_t internally. Every other integer type, and
+// every unscoped enumeration (which converts to std::size_t on its own and
+// would otherwise wrap into a huge count), goes through to_shift_count()
+// instead of relying on the implicit conversion: a negative count and a
+// count too large for std::size_t both have to be rejected rather than
+// silently turned into a different shift. Scoped enumerations have no such
+// conversion and stay ill-formed.
 template<typename T>
-struct needs_shift_sign_check
+struct needs_shift_conversion
     : std::integral_constant<bool,
-          (std::is_integral<T>::value && std::is_signed<T>::value) ||
+          (std::is_integral<T>::value &&
+           !std::is_same<T, std::size_t>::value) ||
           (std::is_enum<T>::value &&
            std::is_convertible<T, std::size_t>::value)> {};
+
+// The range check is made in whichever of the two unsigned types is wider,
+// so that a count wider than std::size_t is rejected instead of being
+// truncated into a different shift.
+template<typename U>
+std::size_t check_shift_count(U shift) {
+    typedef typename std::conditional<
+        (sizeof(U) > sizeof(std::size_t)), U, std::size_t>::type Wide;
+    if (static_cast<Wide>(shift) >
+        static_cast<Wide>(std::numeric_limits<std::size_t>::max())) {
+        throw std::out_of_range("BigInt: shift count too large");
+    }
+    return static_cast<std::size_t>(shift);
+}
 
 template<typename T>
 typename std::enable_if<
@@ -36,7 +78,10 @@ to_shift_count(T shift, const char* message) {
     if (shift < 0) {
         throw std::invalid_argument(message);
     }
-    return static_cast<std::size_t>(shift);
+    // Non-negative, so the conversion to the unsigned counterpart keeps the
+    // value and check_shift_count() sees the full range of the type.
+    return check_shift_count(
+        static_cast<typename std::make_unsigned<T>::type>(shift));
 }
 
 template<typename T>
@@ -44,7 +89,7 @@ typename std::enable_if<
     std::is_integral<T>::value && std::is_unsigned<T>::value,
     std::size_t>::type
 to_shift_count(T shift, const char*) {
-    return static_cast<std::size_t>(shift);
+    return check_shift_count(shift);
 }
 
 // Enumerations are checked through their underlying type, so a negative
@@ -343,7 +388,7 @@ public:
 
     template<typename Shift>
     typename std::enable_if<
-        detail::needs_shift_sign_check<Shift>::value, BigInt&>::type
+        detail::needs_shift_conversion<Shift>::value, BigInt&>::type
     operator<<=(Shift shift) {
         return *this <<= detail::to_shift_count(
             shift, "BigInt: negative left shift");
@@ -419,7 +464,7 @@ public:
 
     template<typename Shift>
     typename std::enable_if<
-        detail::needs_shift_sign_check<Shift>::value, BigInt&>::type
+        detail::needs_shift_conversion<Shift>::value, BigInt&>::type
     operator>>=(Shift shift) {
         return *this >>= detail::to_shift_count(
             shift, "BigInt: negative right shift");
@@ -433,7 +478,7 @@ public:
 
     template<typename Shift>
     friend typename std::enable_if<
-        detail::needs_shift_sign_check<Shift>::value, BigInt>::type
+        detail::needs_shift_conversion<Shift>::value, BigInt>::type
     operator<<(const BigInt& a, Shift shift) {
         BigInt result(a);
         result <<= shift;
@@ -448,7 +493,7 @@ public:
 
     template<typename Shift>
     friend typename std::enable_if<
-        detail::needs_shift_sign_check<Shift>::value, BigInt>::type
+        detail::needs_shift_conversion<Shift>::value, BigInt>::type
     operator>>(const BigInt& a, Shift shift) {
         BigInt result(a);
         result >>= shift;
@@ -568,22 +613,53 @@ public:
     // ---------------------------------------------------------------
     // Stream I/O
     // ---------------------------------------------------------------
+    // Both stream operators are decimal-only: they ignore the numeric
+    // formatting state of the stream (basefield, showpos, uppercase,
+    // showbase). Use to_hex_upper() when a hexadecimal representation is
+    // needed. Padding (width, fill, adjustfield) is applied by the
+    // std::string insertion below, as it is for any other string output.
     friend std::ostream& operator<<(std::ostream& os, const BigInt& val) {
         return os << val.to_string();
     }
 
+    // Extraction follows the built-in integer extractors: leading whitespace
+    // is skipped, the longest decimal prefix is consumed and the first
+    // character that cannot belong to it is left in the stream. If no digit
+    // is found, failbit is set and val is zeroed, which is what num_get does
+    // for the built-in types; if the sentry already fails (end of input, for
+    // instance) nothing is extracted and val keeps its previous value.
     friend std::istream& operator>>(std::istream& is, BigInt& val) {
-        std::string s;
-        if (!(is >> s)) {
-            val = BigInt();
+        std::istream::sentry sentry(is);
+        if (!sentry) {
             return is;
         }
-        try {
-            val = BigInt(s);
-        } catch (const std::invalid_argument&) {
+
+        typedef std::istream::traits_type traits;
+        const std::istream::int_type eof = traits::eof();
+
+        std::string s;
+        std::istream::int_type c = is.peek();
+        if (c != eof && (c == '+' || c == '-')) {
+            s += traits::to_char_type(c);
+            is.get();
+            c = is.peek();
+        }
+
+        bool has_digit = false;
+        while (c != eof && c >= '0' && c <= '9') {
+            s += traits::to_char_type(c);
+            has_digit = true;
+            is.get();
+            c = is.peek();
+        }
+
+        if (!has_digit) {
             val = BigInt();
             is.setstate(std::ios::failbit);
+            return is;
         }
+
+        val = BigInt(s);
         return is;
     }
 
@@ -616,16 +692,21 @@ private:
 
     // ---------------------------------------------------------------
     // init_unsigned: build the magnitude from an unsigned value of any
-    // width, 32 bits at a time. The shift is done in two steps so that it
-    // stays well-defined when the type is exactly 32 bits wide.
+    // width, 32 bits at a time. Shifting by the width of the type (or more)
+    // is undefined, so a type that is no wider than one limb -- which the
+    // first iteration has already consumed in full -- is cleared instead of
+    // shifted. The shift amount stays 0 in that case, so no dead branch can
+    // trip an over-wide shift either.
     // ---------------------------------------------------------------
     template<typename U>
     void init_unsigned(U value) {
+        const bool wider_than_limb = std::numeric_limits<U>::digits > 32;
+        const int step = wider_than_limb ? 32 : 0;
         while (value != 0) {
             limbs_.push_back(static_cast<std::uint32_t>(
                 value & static_cast<U>(0xFFFFFFFFU)));
-            value = static_cast<U>(value >> 16);
-            value = static_cast<U>(value >> 16);
+            value = wider_than_limb ? static_cast<U>(value >> step)
+                                    : static_cast<U>(0);
         }
     }
 
@@ -961,6 +1042,7 @@ inline BigInt abs(const BigInt& x) {
 
 // ---------------------------------------------------------------
 // uniform_random: generate uniform random BigInt in [0, upper)
+// Throws std::invalid_argument when upper is not positive.
 // ---------------------------------------------------------------
 template<typename RNG>
 BigInt uniform_random(const BigInt& upper, RNG& rng) {
@@ -980,10 +1062,13 @@ BigInt uniform_random(const BigInt& upper, RNG& rng) {
         0, std::numeric_limits<std::uint32_t>::max());
 
     BigInt result;
-    result.limbs_.resize(num_limbs);
 
     // Rejection sampling
     while (true) {
+        // normalize() below can drop leading zero limbs, so the buffer is
+        // restored on every attempt instead of relying on the rejected
+        // sample having kept its full length.
+        result.limbs_.resize(num_limbs);
         for (std::size_t i = 0; i < num_limbs; ++i) {
             result.limbs_[i] = dist(rng);
         }

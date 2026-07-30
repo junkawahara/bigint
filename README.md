@@ -50,7 +50,9 @@ int main() {
 ### Option 1: Copy the header
 
 Copy `include/bigint/bigint.hpp` into your project and add the include
-path.
+path. The header carries the MIT copyright and permission notice, so it
+satisfies the license conditions on its own; copying `LICENSE` next to it is
+still recommended.
 
 ### Option 2: CMake with `add_subdirectory`
 
@@ -66,11 +68,15 @@ include(FetchContent)
 FetchContent_Declare(
     bigint
     GIT_REPOSITORY https://github.com/junkawahara/bigint.git
-    GIT_TAG main
+    GIT_TAG main  # see the note below
 )
 FetchContent_MakeAvailable(bigint)
 target_link_libraries(your_target PRIVATE bigint)
 ```
+
+`main` moves, so a given commit of your project would not always build
+against the same BigInt. Pin `GIT_TAG` to a commit hash (or to a release
+tag) for reproducible builds.
 
 ## API Reference
 
@@ -145,8 +151,10 @@ BigInt& operator<<=(std::size_t n);
 BigInt& operator>>=(std::size_t n);
 ```
 
-A shift count may also be given as a signed integer or an unscoped
-enumeration; a negative count throws `std::invalid_argument`.
+A shift count may also be given as any other integer type or as an unscoped
+enumeration. A negative count throws `std::invalid_argument`, and a count
+that `std::size_t` cannot represent throws `std::out_of_range` rather than
+being truncated into a different shift.
 
 ### String Conversion
 
@@ -158,6 +166,18 @@ std::string to_hex_upper() const;
 std::ostream& operator<<(std::ostream& os, const BigInt& v);
 std::istream& operator>>(std::istream& is, BigInt& v);
 ```
+
+Both stream operators are decimal-only and ignore the numeric formatting
+state of the stream (`std::hex`, `std::oct`, `std::showbase`,
+`std::showpos`, `std::uppercase`). Use `to_hex_upper()` when hexadecimal
+output is needed.
+
+`operator>>` follows the built-in integer extractors: it skips leading
+whitespace, consumes an optional `+`/`-` followed by the longest run of
+decimal digits, and leaves the first character that cannot belong to the
+number in the stream. If no digit is found, `failbit` is set and the target
+is set to zero; if the stream has nothing left to extract at all, the target
+keeps its previous value.
 
 ### Utility Functions
 
@@ -177,6 +197,7 @@ void swap(BigInt& a, BigInt& b) noexcept;
 template<typename RNG>
 BigInt uniform_random(const BigInt& upper, RNG& rng);
 // Returns a uniformly distributed random BigInt in [0, upper).
+// Throws std::invalid_argument if upper is not positive.
 ```
 
 Example:
@@ -198,7 +219,10 @@ make -j4
 ```
 
 Tests use [Google Test](https://github.com/google/googletest) (v1.12.1),
-which is automatically downloaded via CMake `FetchContent`.
+which is automatically downloaded via CMake `FetchContent`, pinned to the
+commit of the `release-1.12.1` tag. If the enclosing project already defines
+a GoogleTest target (`GTest::gtest_main` or `gtest_main`), that one is
+reused instead of fetching a second copy.
 
 Tests are built by default only when bigint is the top-level project; set
 `BIGINT_BUILD_TESTS=ON` to build them from a parent project. In that case

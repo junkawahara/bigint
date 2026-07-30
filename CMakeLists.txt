@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.14)
-project(bigint LANGUAGES CXX)
+project(bigint VERSION 0.1.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,8 +34,25 @@ configure_file(
     ${CMAKE_CURRENT_BINARY_DIR}/bigintConfig.cmake
     @ONLY
 )
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/bigintConfig.cmake
+# Without a version file every version-constrained find_package() fails, so
+# ship one. ARCH_INDEPENDENT skips the pointer-size check, which does not
+# apply to a header-only package.
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/bigintConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+    ARCH_INDEPENDENT
+)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/bigintConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/bigintConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bigint
+)
+
+# The MIT License requires the notice to travel with the software, so it is
+# part of the installed package as well.
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/bigint
 )
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)

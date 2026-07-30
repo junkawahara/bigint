@@ -456,6 +456,68 @@ TEST(BigIntString, StreamInputInvalid) {
     iss >> a;
     EXPECT_TRUE(iss.fail());
     EXPECT_EQ(a, BigInt(0));
+
+    // A token that cannot start a number is left in the stream, so another
+    // parser can still look at it.
+    iss.clear();
+    std::string rest;
+    iss >> rest;
+    EXPECT_EQ(rest, "abc");
+}
+
+TEST(BigIntString, StreamInputKeepsValueWhenNothingToExtract) {
+    // The built-in extractors do not touch their target when the sentry
+    // fails, so an exhausted stream must not wipe the previous value.
+    std::istringstream empty_input("");
+    BigInt a(123);
+    empty_input >> a;
+    EXPECT_TRUE(empty_input.fail());
+    EXPECT_EQ(a, BigInt(123));
+
+    std::istringstream blanks("   ");
+    BigInt b(-7);
+    blanks >> b;
+    EXPECT_TRUE(blanks.fail());
+    EXPECT_EQ(b, BigInt(-7));
+}
+
+TEST(BigIntString, StreamInputStopsAtFirstNonDigit) {
+    std::istringstream iss("12xyz");
+    BigInt a;
+    iss >> a;
+    EXPECT_FALSE(iss.fail());
+    EXPECT_EQ(a, BigInt(12));
+
+    std::string rest;
+    iss >> rest;
+    EXPECT_EQ(rest, "xyz");
+}
+
+TEST(BigIntString, StreamInputReadsSuccessiveValues) {
+    std::istringstream iss("  42,-7 ");
+    BigInt a;
+    BigInt b;
+    iss >> a;
+    EXPECT_EQ(a, BigInt(42));
+    EXPECT_EQ(iss.get(), ',');
+    iss >> b;
+    EXPECT_EQ(b, BigInt(-7));
+}
+
+TEST(BigIntString, StreamInputSignWithoutDigitsFails) {
+    std::istringstream iss("-abc");
+    BigInt a(123);
+    iss >> a;
+    EXPECT_TRUE(iss.fail());
+    EXPECT_EQ(a, BigInt(0));
+}
+
+TEST(BigIntString, StreamInputAcceptsPlusAndLeadingZeros) {
+    std::istringstream iss("+007");
+    BigInt a;
+    iss >> a;
+    EXPECT_FALSE(iss.fail());
+    EXPECT_EQ(a, BigInt(7));
 }
 
 // =============================================================
@@ -566,6 +628,46 @@ TEST(BigIntShift, EnumShiftCountWorks) {
     EXPECT_EQ(a, BigInt(8));
     a >>= positive_enum_shift;
     EXPECT_EQ(a, BigInt(1));
+}
+
+TEST(BigIntShift, UnsignedShiftCountsOfEveryWidthWork) {
+    unsigned int as_uint = 3u;
+    unsigned long as_ulong = 3ul;
+    unsigned long long as_ulonglong = 3ull;
+    std::size_t as_size_t = 3;
+
+    EXPECT_EQ(BigInt(1) << as_uint, BigInt(8));
+    EXPECT_EQ(BigInt(1) << as_ulong, BigInt(8));
+    EXPECT_EQ(BigInt(1) << as_ulonglong, BigInt(8));
+    EXPECT_EQ(BigInt(1) << as_size_t, BigInt(8));
+
+    EXPECT_EQ(BigInt(64) >> as_uint, BigInt(8));
+    EXPECT_EQ(BigInt(64) >> as_ulong, BigInt(8));
+    EXPECT_EQ(BigInt(64) >> as_ulonglong, BigInt(8));
+    EXPECT_EQ(BigInt(64) >> as_size_t, BigInt(8));
+}
+
+TEST(BigIntShift, ShiftCountTooLargeForSizeTThrows) {
+    // A count that std::size_t cannot hold must be rejected instead of being
+    // truncated into a different (silently wrong) shift. Only reachable
+    // where std::size_t is narrower than the shift count type -- on LP64
+    // every unsigned long long value already fits.
+    if (sizeof(std::size_t) >= sizeof(unsigned long long)) {
+        GTEST_SKIP() << "std::size_t is as wide as unsigned long long here";
+    }
+
+    const unsigned long long too_large =
+        static_cast<unsigned long long>(
+            std::numeric_limits<std::size_t>::max()) + 1ULL;
+    BigInt a(1);
+    BigInt b(-8);
+
+    EXPECT_THROW(a <<= too_large, std::out_of_range);
+    EXPECT_THROW(b >>= too_large, std::out_of_range);
+    EXPECT_THROW(BigInt(1) << too_large, std::out_of_range);
+    EXPECT_THROW(BigInt(-8) >> too_large, std::out_of_range);
+    EXPECT_EQ(a, BigInt(1));
+    EXPECT_EQ(b, BigInt(-8));
 }
 
 TEST(BigIntShift, RightShiftCrossLimb) {

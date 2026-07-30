@@ -50,7 +50,9 @@ int main() {
 ### 方法 1: ヘッダーファイルをコピー
 
 `include/bigint/bigint.hpp` をプロジェクトにコピーし、インクルードパスを
-設定してください。
+設定してください。ヘッダーファイル自体に MIT の著作権表示と許諾条項が
+含まれているため、ヘッダー単体の再配布でもライセンス条件を満たします
+（`LICENSE` も併せてコピーすることを推奨します）。
 
 ### 方法 2: CMake の `add_subdirectory`
 
@@ -66,11 +68,15 @@ include(FetchContent)
 FetchContent_Declare(
     bigint
     GIT_REPOSITORY https://github.com/junkawahara/bigint.git
-    GIT_TAG main
+    GIT_TAG main  # 下記の注意を参照
 )
 FetchContent_MakeAvailable(bigint)
 target_link_libraries(your_target PRIVATE bigint)
 ```
+
+`main` は移動するブランチのため、利用側のコミットが同じでも取得時期に
+よって異なる BigInt がビルドされます。再現性が必要な場合は `GIT_TAG` を
+コミットハッシュ（またはリリースタグ）に固定してください。
 
 ## API リファレンス
 
@@ -145,8 +151,10 @@ BigInt& operator<<=(std::size_t n);
 BigInt& operator>>=(std::size_t n);
 ```
 
-シフト量は符号付き整数やスコープなし列挙型でも指定できます。負のシフト量を
-渡した場合は `std::invalid_argument` を送出します。
+シフト量は他の整数型やスコープなし列挙型でも指定できます。負のシフト量を
+渡した場合は `std::invalid_argument` を、`std::size_t` で表現できない
+シフト量を渡した場合は（切り詰めて別のシフトにするのではなく）
+`std::out_of_range` を送出します。
 
 ### 文字列変換
 
@@ -158,6 +166,17 @@ std::string to_hex_upper() const;
 std::ostream& operator<<(std::ostream& os, const BigInt& v);
 std::istream& operator>>(std::istream& is, BigInt& v);
 ```
+
+いずれのストリーム演算子も 10 進数専用で、ストリームの数値書式状態
+（`std::hex`、`std::oct`、`std::showbase`、`std::showpos`、
+`std::uppercase`）は無視します。16 進表記が必要な場合は `to_hex_upper()`
+を使用してください。
+
+`operator>>` は組み込み整数型の抽出と同じ挙動です。先頭の空白を読み飛ばし、
+省略可能な `+`/`-` に続く最長の 10 進数字列のみを消費し、数値の一部に
+なり得ない最初の文字はストリームに残します。数字が 1 文字も見つからない
+場合は `failbit` を立てて代入先を 0 にします。抽出すべき入力がそもそも
+残っていない場合は、代入先の値を変更しません。
 
 ### ユーティリティ関数
 
@@ -177,6 +196,7 @@ void swap(BigInt& a, BigInt& b) noexcept;
 template<typename RNG>
 BigInt uniform_random(const BigInt& upper, RNG& rng);
 // [0, upper) の範囲で一様分布の乱数 BigInt を返す。
+// upper が正でない場合は std::invalid_argument を送出する。
 ```
 
 使用例:
@@ -198,7 +218,10 @@ make -j4
 ```
 
 テストには [Google Test](https://github.com/google/googletest) (v1.12.1) を
-使用しており、CMake の `FetchContent` により自動的にダウンロードされます。
+使用しており、CMake の `FetchContent` により `release-1.12.1` タグの
+コミットハッシュを固定して自動的にダウンロードされます。親プロジェクトが
+既に GoogleTest のターゲット（`GTest::gtest_main` または `gtest_main`）を
+定義している場合は、二重取得せずにそれを再利用します。
 
 テストが既定でビルドされるのは bigint がトップレベルプロジェクトの場合のみ
 です。親プロジェクトからビルドするには `BIGINT_BUILD_TESTS=ON` を指定します。
