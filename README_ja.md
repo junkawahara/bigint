@@ -80,6 +80,29 @@ target_link_libraries(your_target PRIVATE bigint)
 よって異なる BigInt がビルドされます。再現性が必要な場合は `GIT_TAG` を
 コミットハッシュ（またはリリースタグ）に固定してください。
 
+### 方法 4: インストール済みパッケージを `find_package` で利用
+
+`cmake --install` により、ヘッダ・`bigintConfig.cmake`・バージョンファイルが
+インストール先に配置されます。
+
+```bash
+cmake -S . -B build -DBIGINT_BUILD_TESTS=OFF
+cmake --install build --prefix /path/to/prefix
+```
+
+別プロジェクトからは（標準以外の場所にインストールした場合は `cmake` に
+`-DCMAKE_PREFIX_PATH=/path/to/prefix` を渡した上で）パッケージを検索し、
+`bigint::bigint` ターゲットにリンクします。
+
+```cmake
+find_package(bigint 0.1 REQUIRED)
+target_link_libraries(your_target PRIVATE bigint::bigint)
+```
+
+ヘッダは `BIGINT_VERSION_MAJOR`、`BIGINT_VERSION_MINOR`、
+`BIGINT_VERSION_PATCH` を定義しており、CMake パッケージのバージョンも
+ここから取得されます。
+
 ## API リファレンス
 
 すべての型は `bigint` 名前空間に定義されています。
@@ -189,6 +212,11 @@ std::istream& operator>>(std::istream& is, BigInt& v);
 `std::uppercase`）は無視します。16 進表記が必要な場合は `to_hex_upper()`
 を使用してください。
 
+値は文字列として挿入されるため、`std::internal` を指定した場合の詰め物は
+組み込み整数のように符号と数字の間（`-     42`）ではなく符号の前
+（`     -42`）に入ります。`std::left`、`std::right`、`std::setw`、
+`std::setfill` は通常の文字列と同じように働きます。
+
 `operator>>` は組み込み整数型の抽出と同じ挙動です。先頭の空白を読み飛ばし、
 省略可能な `+`/`-` に続く最長の 10 進数字列のみを消費し、数値の一部に
 なり得ない最初の文字はストリームに残します。数字が 1 文字も見つからない
@@ -280,6 +308,13 @@ make -j4
 コミットハッシュを固定して自動的にダウンロードされます。親プロジェクトが
 既に GoogleTest のターゲット（`GTest::gtest_main` または `gtest_main`）を
 定義している場合は、二重取得せずにそれを再利用します。
+
+`BIGINT_STRICT_WARNINGS=ON` を指定すると、テスト（したがってヘッダ）を
+`-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror`
+（MSVC では `/W4 /WX`）でコンパイルします。`.github/workflows` の
+GitHub Actions ワークフローは、この設定で GCC と Clang、AddressSanitizer と
+UndefinedBehaviorSanitizer、32 bit ビルド、MSVC のそれぞれでテストを
+ビルド・実行します。
 
 テストが既定でビルドされるのは bigint がトップレベルプロジェクトの場合のみ
 です。親プロジェクトからビルドするには `BIGINT_BUILD_TESTS=ON` を指定します。

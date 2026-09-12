@@ -80,6 +80,29 @@ target_link_libraries(your_target PRIVATE bigint)
 against the same BigInt. Pin `GIT_TAG` to a commit hash (or to a release
 tag) for reproducible builds.
 
+### Option 4: Installed package with `find_package`
+
+`cmake --install` puts the header, a `bigintConfig.cmake` and a version
+file under the install prefix:
+
+```bash
+cmake -S . -B build -DBIGINT_BUILD_TESTS=OFF
+cmake --install build --prefix /path/to/prefix
+```
+
+A separate project then finds the installed package -- pass
+`-DCMAKE_PREFIX_PATH=/path/to/prefix` to its `cmake` if the prefix is not a
+standard one -- and links against the `bigint::bigint` target:
+
+```cmake
+find_package(bigint 0.1 REQUIRED)
+target_link_libraries(your_target PRIVATE bigint::bigint)
+```
+
+The header defines `BIGINT_VERSION_MAJOR`, `BIGINT_VERSION_MINOR` and
+`BIGINT_VERSION_PATCH`, which is also where the CMake package takes its
+version from.
+
 ## API Reference
 
 All types are in the `bigint` namespace.
@@ -192,6 +215,11 @@ state of the stream (`std::hex`, `std::oct`, `std::showbase`,
 `std::showpos`, `std::uppercase`). Use `to_hex_upper()` when hexadecimal
 output is needed.
 
+Because the value is inserted as a string, `std::internal` pads before
+the sign (`     -42`) rather than between the sign and the digits, as it
+would for a built-in integer (`-     42`); `std::left`, `std::right`,
+`std::setw` and `std::setfill` behave as for any string.
+
 `operator>>` follows the built-in integer extractors: it skips leading
 whitespace, consumes an optional `+`/`-` followed by the longest run of
 decimal digits, and leaves the first character that cannot belong to the
@@ -284,6 +312,13 @@ which is automatically downloaded via CMake `FetchContent`, pinned to the
 commit of the `release-1.12.1` tag. If the enclosing project already defines
 a GoogleTest target (`GTest::gtest_main` or `gtest_main`), that one is
 reused instead of fetching a second copy.
+
+`BIGINT_STRICT_WARNINGS=ON` compiles the tests (and so the header) with
+`-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror`
+(`/W4 /WX` on MSVC). The GitHub Actions workflow in `.github/workflows`
+builds and runs the tests that way with GCC and Clang, with
+AddressSanitizer and UndefinedBehaviorSanitizer, as a 32-bit build, and
+with MSVC.
 
 Tests are built by default only when bigint is the top-level project; set
 `BIGINT_BUILD_TESTS=ON` to build them from a parent project. In that case

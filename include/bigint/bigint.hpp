@@ -25,6 +25,12 @@
 #ifndef BIGINT_BIGINT_HPP
 #define BIGINT_BIGINT_HPP
 
+// The library version. CMakeLists.txt reads these three lines, so keep
+// their exact form.
+#define BIGINT_VERSION_MAJOR 0
+#define BIGINT_VERSION_MINOR 1
+#define BIGINT_VERSION_PATCH 0
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -122,7 +128,7 @@ public:
     // ---------------------------------------------------------------
     // Constructors
     // ---------------------------------------------------------------
-    BigInt() : limbs_(), negative_(false) {}
+    BigInt() noexcept : limbs_(), negative_(false) {}
 
     // The built-in integer types have standard-mandated minimum widths but
     // no maximum, so every constructor below extracts limbs until the value
@@ -1004,22 +1010,18 @@ private:
     static BigInt add_abs(const BigInt& a, const BigInt& b) {
         BigInt result;
         std::size_t max_size = std::max(a.limbs_.size(), b.limbs_.size());
+        // The sum has at most one limb more than the longer operand.
         result.limbs_.resize(max_size + 1, 0);
 
         std::uint64_t carry = 0;
-        for (std::size_t i = 0; i < max_size || carry; ++i) {
+        for (std::size_t i = 0; i < max_size; ++i) {
             std::uint64_t sum = carry;
             if (i < a.limbs_.size()) sum += a.limbs_[i];
             if (i < b.limbs_.size()) sum += b.limbs_[i];
-            if (i < result.limbs_.size()) {
-                result.limbs_[i] =
-                    static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL);
-            } else {
-                result.limbs_.push_back(
-                    static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL));
-            }
+            result.limbs_[i] = static_cast<std::uint32_t>(sum & 0xFFFFFFFFULL);
             carry = sum >> 32;
         }
+        result.limbs_[max_size] = static_cast<std::uint32_t>(carry);
         result.normalize();
         return result;
     }
@@ -1149,12 +1151,12 @@ private:
     // ---------------------------------------------------------------
     enum class BitOp { AND, OR, XOR };
 
-    // Convert to two's complement representation for bitwise ops
-    // Returns pair: (limbs in two's complement, is_negative)
-    // For negative x: two's complement of magnitude
+    // The two's complement form used by the bitwise operators: the low
+    // limbs of an infinitely wide two's complement number, plus whether
+    // every limb above them is all ones (a negative value) or all zeros.
     struct TwosComplement {
         std::vector<std::uint32_t> digits;
-        bool infinite_ones; // true if conceptually infinite 1s above
+        bool infinite_ones;
     };
 
     static TwosComplement to_twos_complement(const BigInt& x) {
@@ -1163,8 +1165,7 @@ private:
             tc.digits = x.limbs_;
             tc.infinite_ones = false;
         } else {
-            // -x is stored as magnitude x. Two's complement = ~(x-1)
-            // which is the same as complement of (magnitude - 1)
+            // A negative value -m is ~(m - 1) in two's complement.
             tc.digits = x.limbs_;
             // Subtract 1
             for (std::size_t i = 0; i < tc.digits.size(); ++i) {
@@ -1178,8 +1179,8 @@ private:
             for (std::size_t i = 0; i < tc.digits.size(); ++i) {
                 tc.digits[i] = ~tc.digits[i];
             }
-            // Remove trailing 0xFFFFFFFF limbs (trailing zeros before
-            // complement)
+            // All-ones limbs at the top are the infinite ones and need
+            // not be stored.
             while (!tc.digits.empty() && tc.digits.back() == 0xFFFFFFFFU) {
                 tc.digits.pop_back();
             }
@@ -1195,15 +1196,13 @@ private:
             result.limbs_ = digits;
             result.negative_ = false;
         } else {
-            // Convert back: complement, then add 1
+            // The digits are the low limbs of ~(m - 1) for the magnitude
+            // m, so m = ~digits + 1; the limbs above them are all ones
+            // and complement to zero.
             result.limbs_ = digits;
             for (std::size_t i = 0; i < result.limbs_.size(); ++i) {
                 result.limbs_[i] = ~result.limbs_[i];
             }
-            // This was (magnitude - 1) complemented. So magnitude = complement + 1
-            // Actually: we have ~(digits). The original number is -(~digits + 1)
-            // So magnitude = ~digits + 1
-            // We already complemented, now add 1
             result.add_one_to_magnitude();
             result.negative_ = true;
         }
@@ -1231,12 +1230,12 @@ private:
                 break;
         }
 
+        // Beyond the stored digits every limb of the result is the
+        // combination of the two infinite parts, which from_twos_complement()
+        // reconstructs from result_negative alone (an empty digit vector
+        // with result_negative set is -1).
         std::size_t max_size =
             std::max(ta.digits.size(), tb.digits.size());
-        // If result is negative, we might need one extra limb
-        if (result_negative) {
-            max_size = std::max(max_size, std::size_t(1));
-        }
 
         std::vector<std::uint32_t> result_digits(max_size);
 

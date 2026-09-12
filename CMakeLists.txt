@@ -1,5 +1,26 @@
 cmake_minimum_required(VERSION 3.14)
-project(bigint VERSION 0.1.0 LANGUAGES CXX)
+
+# The header is the single source of the version number; read it from the
+# three BIGINT_VERSION_* macros so that the package version cannot drift
+# from what the header reports.
+file(STRINGS include/bigint/bigint.hpp _bigint_version_lines
+    REGEX "^#define BIGINT_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
+foreach(_part MAJOR MINOR PATCH)
+    set(_bigint_version_${_part} "")
+    foreach(_line IN LISTS _bigint_version_lines)
+        if(_line MATCHES "^#define BIGINT_VERSION_${_part} ([0-9]+)$")
+            set(_bigint_version_${_part} ${CMAKE_MATCH_1})
+        endif()
+    endforeach()
+    if(_bigint_version_${_part} STREQUAL "")
+        message(FATAL_ERROR
+            "BIGINT_VERSION_${_part} not found in include/bigint/bigint.hpp")
+    endif()
+endforeach()
+
+project(bigint
+    VERSION ${_bigint_version_MAJOR}.${_bigint_version_MINOR}.${_bigint_version_PATCH}
+    LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

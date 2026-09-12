@@ -386,6 +386,27 @@ TEST(BigIntString, FromStringInvalid) {
     EXPECT_THROW(BigInt(std::string("12a3")), std::invalid_argument);
 }
 
+TEST(BigIntString, FromStringRejectsAnythingButSignAndDigits) {
+    // Whitespace, a second sign, separators, prefixes and exponents
+    EXPECT_THROW(BigInt(std::string("  12")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("12 ")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("1 2")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("+-1")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("-+1")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("--1")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("1_000")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("1,000")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("0x10")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("1e5")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("1.0")), std::invalid_argument);
+    // An embedded NUL is a character like any other for std::string
+    EXPECT_THROW(BigInt(std::string("1\0", 2)), std::invalid_argument);
+    // Only ASCII digits: a fullwidth "1" (UTF-8) and a lone high byte,
+    // which is negative where char is signed
+    EXPECT_THROW(BigInt(std::string("\xEF\xBC\x91")), std::invalid_argument);
+    EXPECT_THROW(BigInt(std::string("1\x80")), std::invalid_argument);
+}
+
 TEST(BigIntString, ToString) {
     EXPECT_EQ(BigInt(0).to_string(), "0");
     EXPECT_EQ(BigInt(42).to_string(), "42");
@@ -678,6 +699,26 @@ TEST(BigIntShift, ShiftCountTooLargeForSizeTThrows) {
     EXPECT_EQ(b, BigInt(-8));
 }
 
+#if defined(__SIZEOF_INT128__)
+TEST(BigIntShift, ShiftCountWiderThanSizeTIsRangeChecked) {
+    // On LP64 no standard integer type is wider than std::size_t, so the
+    // test above is skipped there. The range check itself can still be
+    // exercised through the compiler's 128-bit type, which reaches
+    // check_shift_count() the same way a wider standard type would.
+    __extension__ typedef unsigned __int128 Count128;
+    const Count128 max = std::numeric_limits<std::size_t>::max();
+
+    EXPECT_EQ(bigint::detail::check_shift_count(Count128(5)),
+              static_cast<std::size_t>(5));
+    EXPECT_EQ(bigint::detail::check_shift_count(max),
+              std::numeric_limits<std::size_t>::max());
+    EXPECT_THROW(bigint::detail::check_shift_count(max + 1),
+                 std::out_of_range);
+    EXPECT_THROW(bigint::detail::check_shift_count(Count128(1) << 100),
+                 std::out_of_range);
+}
+#endif  // __SIZEOF_INT128__
+
 TEST(BigIntShift, RightShiftCrossLimb) {
     BigInt a(1);
     a <<= 64;  // = 2^64
@@ -960,6 +1001,36 @@ TEST(BigIntRandom, DistributionIsRoughlyUniform) {
         EXPECT_GT(counts[value], 800) << "value " << value;
         EXPECT_LT(counts[value], 1200) << "value " << value;
     }
+}
+
+TEST(BigIntRandom, WorksWithNarrowerEngines) {
+    // The README example uses std::mt19937, whose output is 32 bits wide;
+    // std::minstd_rand has a range that is not even a power of two. The
+    // distribution has to make full limbs out of either.
+    BigInt upper(std::string("100000000000000000000"));  // 10^20
+
+    std::mt19937 mt(42);
+    std::set<std::string> seen_mt;
+    for (int i = 0; i < 200; ++i) {
+        BigInt r = bigint::uniform_random(upper, mt);
+        ASSERT_GE(r, BigInt(0));
+        ASSERT_LT(r, upper);
+        seen_mt.insert(r.to_string());
+    }
+    EXPECT_GT(seen_mt.size(), static_cast<std::size_t>(100));
+
+    std::minstd_rand lcg(42);
+    std::set<std::string> seen_lcg;
+    BigInt largest(0);
+    for (int i = 0; i < 200; ++i) {
+        BigInt r = bigint::uniform_random(upper, lcg);
+        ASSERT_GE(r, BigInt(0));
+        ASSERT_LT(r, upper);
+        seen_lcg.insert(r.to_string());
+        if (r > largest) largest = r;
+    }
+    EXPECT_GT(seen_lcg.size(), static_cast<std::size_t>(100));
+    EXPECT_GT(largest, upper >> 1);
 }
 
 TEST(BigIntRandom, UpperIsOne) {

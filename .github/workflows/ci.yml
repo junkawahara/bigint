@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            os: ubuntu-latest
+            cxx: g++
+            cmake_args: -DBIGINT_STRICT_WARNINGS=ON
+          - name: clang
+            os: ubuntu-latest
+            cxx: clang++
+            cmake_args: -DBIGINT_STRICT_WARNINGS=ON
+          - name: gcc-sanitizers
+            os: ubuntu-latest
+            cxx: g++
+            cmake_args: >-
+              -DBIGINT_STRICT_WARNINGS=ON
+              -DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -D_GLIBCXX_DEBUG
+          # std::size_t is 32 bits wide here, so the shift count range
+          # check that LP64 skips is exercised.
+          - name: gcc-32bit
+            os: ubuntu-latest
+            cxx: g++
+            packages: g++-multilib
+            cmake_args: -DBIGINT_STRICT_WARNINGS=ON -DCMAKE_CXX_FLAGS=-m32
+          - name: msvc
+            os: windows-latest
+            cmake_args: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        if: matrix.packages
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          ${{ matrix.cxx && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }}
+          ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --config Debug --parallel
+
+      - name: Test
+        run: ctest --test-dir build --build-config Debug --output-on-failure
