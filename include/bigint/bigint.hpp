@@ -26,10 +26,14 @@
 #define BIGINT_BIGINT_HPP
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iostream>
+#include <functional>
+#include <ios>
+#include <istream>
 #include <limits>
+#include <ostream>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -55,6 +59,16 @@ struct needs_shift_conversion
            !std::is_same<T, std::size_t>::value) ||
           (std::is_enum<T>::value &&
            std::is_convertible<T, std::size_t>::value)> {};
+
+// Every remaining type -- floating-point types above all -- is rejected
+// at compile time through deleted overloads. A double would otherwise
+// reach the std::size_t overload by implicit conversion, silently
+// truncating the count or, for a negative or huge value, invoking
+// undefined behaviour before any check could run.
+template<typename T>
+struct is_rejected_shift_count
+    : std::integral_constant<bool,
+          !std::is_integral<T>::value && !std::is_enum<T>::value> {};
 
 // The range check is made in whichever of the two unsigned types is wider,
 // so that a count wider than std::size_t is rejected instead of being
@@ -130,74 +144,25 @@ public:
         init_unsigned(value);
     }
 
-    explicit BigInt(const std::string& str) : limbs_(), negative_(false) {
-        if (str.empty()) {
-            throw std::invalid_argument("BigInt: empty string");
+    // Parses str as an integer written in the given base, from 2 to 36: an
+    // optional '+' or '-' followed by one or more digits, where the letters
+    // a-z (in either case) stand for the digit values 10 to 35. Whitespace,
+    // digit separators and base prefixes such as "0x" are not accepted.
+    // Throws std::invalid_argument for an empty or malformed string and
+    // for a base outside 2..36.
+    explicit BigInt(const std::string& str, int base = 10)
+        : limbs_(), negative_(false) {
+        parse(str.data(), str.size(), base);
+    }
+
+    // The same for a C string. A null pointer throws std::invalid_argument
+    // instead of being undefined behaviour.
+    explicit BigInt(const char* str, int base = 10)
+        : limbs_(), negative_(false) {
+        if (str == nullptr) {
+            throw std::invalid_argument("BigInt: null string");
         }
-
-        std::size_t pos = 0;
-        bool neg = false;
-        if (str[pos] == '-') {
-            neg = true;
-            ++pos;
-        } else if (str[pos] == '+') {
-            ++pos;
-        }
-
-        if (pos >= str.size()) {
-            throw std::invalid_argument("BigInt: no digits in string");
-        }
-
-        // Skip leading zeros
-        std::size_t first_nonzero = pos;
-        while (first_nonzero < str.size() && str[first_nonzero] == '0') {
-            ++first_nonzero;
-        }
-        if (first_nonzero == str.size()) {
-            // All zeros → value is 0
-            return;
-        }
-
-        // Validate all digits
-        for (std::size_t i = pos; i < str.size(); ++i) {
-            if (str[i] < '0' || str[i] > '9') {
-                throw std::invalid_argument(
-                    "BigInt: invalid character in string");
-            }
-        }
-
-        // Process 9 digits at a time (10^9 base)
-        // We build up the number by: result = result * 10^k + chunk
-        std::size_t len = str.size() - first_nonzero;
-        const char* digits = str.c_str() + first_nonzero;
-
-        for (std::size_t i = 0; i < len; ) {
-            // Determine chunk size: first chunk may be shorter
-            std::size_t remaining = len - i;
-            std::size_t chunk_size = remaining % 9;
-            if (chunk_size == 0) chunk_size = 9;
-
-            // Parse the chunk
-            std::uint32_t chunk = 0;
-            for (std::size_t j = 0; j < chunk_size; ++j) {
-                chunk = chunk * 10 +
-                        static_cast<std::uint32_t>(digits[i + j] - '0');
-            }
-
-            // Compute multiplier: 10^chunk_size
-            std::uint32_t multiplier = 1;
-            for (std::size_t j = 0; j < chunk_size; ++j) {
-                multiplier *= 10;
-            }
-
-            // result = result * multiplier + chunk
-            mul_single_add(multiplier, chunk);
-
-            i += chunk_size;
-        }
-
-        negative_ = neg;
-        normalize();
+        parse(str, std::char_traits<char>::length(str), base);
     }
 
     BigInt(const BigInt& other) = default;
@@ -394,6 +359,11 @@ public:
             shift, "BigInt: negative left shift");
     }
 
+    template<typename Shift>
+    typename std::enable_if<
+        detail::is_rejected_shift_count<Shift>::value, BigInt&>::type
+    operator<<=(Shift) = delete;
+
     BigInt& operator>>=(std::size_t shift) {
         if (is_zero() || shift == 0) return *this;
 
@@ -470,6 +440,11 @@ public:
             shift, "BigInt: negative right shift");
     }
 
+    template<typename Shift>
+    typename std::enable_if<
+        detail::is_rejected_shift_count<Shift>::value, BigInt&>::type
+    operator>>=(Shift) = delete;
+
     friend BigInt operator<<(const BigInt& a, std::size_t shift) {
         BigInt result(a);
         result <<= shift;
@@ -485,6 +460,11 @@ public:
         return result;
     }
 
+    template<typename Shift>
+    friend typename std::enable_if<
+        detail::is_rejected_shift_count<Shift>::value, BigInt>::type
+    operator<<(const BigInt&, Shift) = delete;
+
     friend BigInt operator>>(const BigInt& a, std::size_t shift) {
         BigInt result(a);
         result >>= shift;
@@ -499,6 +479,11 @@ public:
         result >>= shift;
         return result;
     }
+
+    template<typename Shift>
+    friend typename std::enable_if<
+        detail::is_rejected_shift_count<Shift>::value, BigInt>::type
+    operator>>(const BigInt&, Shift) = delete;
 
     // ---------------------------------------------------------------
     // Bitwise: ~ & | ^
@@ -553,62 +538,77 @@ public:
     // ---------------------------------------------------------------
     // String conversion
     // ---------------------------------------------------------------
-    std::string get_str() const { return to_string(); }
-
-    std::string to_string() const {
+    // Returns the value written in the given base, as mpz_get_str() does:
+    // a base from 2 to 36 uses the lowercase letters a-z for the digit
+    // values 10 to 35, a base from -2 to -36 the uppercase letters. A
+    // negative value gets a leading '-'; there is no base prefix and no
+    // padding, and zero is "0" in every base. Throws std::invalid_argument
+    // for any other base.
+    std::string get_str(int base = 10) const {
+        const bool upper = base < 0;
+        const int b = upper ? -base : base;
+        if (b < 2 || b > 36) {
+            throw std::invalid_argument(
+                "BigInt: base must be between 2 and 36, or -2 and -36");
+        }
+        const char* const digit_chars = upper
+            ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            : "0123456789abcdefghijklmnopqrstuvwxyz";
         if (is_zero()) return "0";
 
-        BigInt tmp(*this);
-        tmp.negative_ = false;
-
+        // Digits are produced least significant first and reversed at the
+        // end, so that the string grows at its back.
         std::string result;
-        const std::uint32_t base = 1000000000U; // 10^9
+        const std::size_t total_bits = bit_length();
 
-        while (!tmp.is_zero()) {
-            std::uint32_t remainder = tmp.divmod_single(base);
-            std::string chunk = std::to_string(remainder);
-            // Pad each chunk to 9 digits; leading zeros are stripped below.
-            while (chunk.size() < 9) {
-                chunk = "0" + chunk;
+        if ((b & (b - 1)) == 0) {
+            // A power-of-two base maps to fixed-width bit groups, which
+            // can be read straight off the limbs in linear time.
+            std::size_t bits_per_digit = 0;
+            for (int t = b; t > 1; t >>= 1) ++bits_per_digit;
+            for (std::size_t pos = 0; pos < total_bits; pos += bits_per_digit) {
+                result += digit_chars[bits_from(pos, bits_per_digit)];
             }
-            result = chunk + result;
+        } else {
+            // Otherwise peel off the largest power of the base that fits
+            // in a limb at a time; every chunk but the most significant
+            // one is padded to the full width.
+            std::uint32_t chunk_base;
+            std::size_t chunk_digits;
+            chunk_parameters(b, chunk_base, chunk_digits);
+            const std::uint32_t ub = static_cast<std::uint32_t>(b);
+
+            BigInt magnitude(*this);
+            magnitude.negative_ = false;
+            while (!magnitude.is_zero()) {
+                // Base 10 is by far the most common one. Spelling its
+                // chunk base out as a literal lets the compiler replace
+                // the division inside divmod_single() by a multiplication
+                // once the call is inlined, which roughly halves the time
+                // of the whole conversion.
+                std::uint32_t chunk = (b == 10)
+                    ? magnitude.divmod_single(1000000000U)
+                    : magnitude.divmod_single(chunk_base);
+                std::size_t emitted = 0;
+                do {
+                    result += digit_chars[chunk % ub];
+                    chunk /= ub;
+                    ++emitted;
+                } while (chunk != 0);
+                if (!magnitude.is_zero()) {
+                    result.append(chunk_digits - emitted, '0');
+                }
+            }
         }
 
-        // Remove leading zeros
-        std::size_t first_nonzero = result.find_first_not_of('0');
-        if (first_nonzero != std::string::npos) {
-            result = result.substr(first_nonzero);
-        }
-
-        if (negative_) {
-            result = "-" + result;
-        }
+        if (negative_) result += '-';
+        std::reverse(result.begin(), result.end());
         return result;
     }
 
-    std::string to_hex_upper() const {
-        if (is_zero()) return "0";
+    std::string to_string() const { return get_str(10); }
 
-        const char* hex_digits = "0123456789ABCDEF";
-        std::string result;
-
-        // limbs_ is little-endian std::uint32_t; iterate from MSB to LSB
-        bool leading = true;
-        for (std::size_t i = limbs_.size(); i > 0; --i) {
-            std::uint32_t limb = limbs_[i - 1];
-            for (int nibble = 7; nibble >= 0; --nibble) {
-                std::uint32_t d = (limb >> (nibble * 4)) & 0xFU;
-                if (leading && d == 0) continue;
-                leading = false;
-                result += hex_digits[d];
-            }
-        }
-
-        if (negative_) {
-            result = "-" + result;
-        }
-        return result;
-    }
+    std::string to_hex_upper() const { return get_str(-16); }
 
     // ---------------------------------------------------------------
     // Stream I/O
@@ -686,7 +686,91 @@ public:
         return !is_zero();
     }
 
+    // Number of bits in the magnitude: 0 for zero, 1 for +/-1, 33 for
+    // +/-2^32 and so on. (mpz_sizeinbase(x, 2) is the same except that it
+    // reports 1 for zero.)
+    std::size_t bit_length() const {
+        if (is_zero()) return 0;
+        std::size_t bits = (limbs_.size() - 1) * 32;
+        std::uint32_t top = limbs_.back();
+        while (top > 0) {
+            ++bits;
+            top >>= 1;
+        }
+        return bits;
+    }
+
+    // ---------------------------------------------------------------
+    // Conversion to the built-in types, after mpz_class
+    // ---------------------------------------------------------------
+    bool fits_ulong_p() const { return fits_unsigned<unsigned long>(); }
+    bool fits_slong_p() const { return fits_signed<long>(); }
+    bool fits_uint_p() const { return fits_unsigned<unsigned int>(); }
+    bool fits_sint_p() const { return fits_signed<int>(); }
+    bool fits_ushort_p() const { return fits_unsigned<unsigned short>(); }
+    bool fits_sshort_p() const { return fits_signed<short>(); }
+
+    // The low bits of the magnitude that fit in unsigned long; the sign is
+    // ignored, as mpz_get_ui() does. Check fits_ulong_p() first when the
+    // whole value is needed.
+    unsigned long get_ui() const { return low_bits<unsigned long>(); }
+
+    // The value when it fits in long. Otherwise the low bits of the value,
+    // with its sign, computed exactly as mpz_get_si() does; check
+    // fits_slong_p() first when that matters.
+    long get_si() const {
+        const unsigned long low = low_bits<unsigned long>();
+        const unsigned long max =
+            static_cast<unsigned long>(std::numeric_limits<long>::max());
+        if (!negative_) {
+            return static_cast<long>(low & max);
+        }
+        // Written this way so that the most negative long comes out right.
+        return -1 - static_cast<long>((low - 1UL) & max);
+    }
+
+    // The value as a double, truncated toward zero when the magnitude has
+    // more than 53 significant bits, as mpz_get_d() does; +/-infinity when
+    // the magnitude is too large for a double.
+    double get_d() const {
+        long exponent = 0;
+        const double d = get_d_2exp(&exponent);
+        if (exponent > std::numeric_limits<int>::max()) {
+            return negative_ ? -std::numeric_limits<double>::infinity()
+                             : std::numeric_limits<double>::infinity();
+        }
+        return std::ldexp(d, static_cast<int>(exponent));
+    }
+
+    // Splits the value into d and exp with value = d * 2^exp, where
+    // 0.5 <= |d| < 1 (d is 0 and exp is 0 for zero), truncating toward zero
+    // beyond 53 significant bits, as mpz_get_d_2exp() does. Unlike get_d()
+    // this never overflows, so it is the way to take the ratio of two
+    // values of any size as a double:
+    //     long ea, eb;
+    //     double da = a.get_d_2exp(&ea), db = b.get_d_2exp(&eb);
+    //     double ratio = std::ldexp(da / db, static_cast<int>(ea - eb));
+    double get_d_2exp(long* exp) const {
+        if (is_zero()) {
+            *exp = 0;
+            return 0.0;
+        }
+        const std::size_t bits = bit_length();
+        // The 53 most significant bits, top bit set, as an exact integer.
+        std::uint64_t top;
+        if (bits < 53) {
+            top = bits_from(0, bits) << (53 - bits);
+        } else {
+            top = bits_from(bits - 53, 53);
+        }
+        *exp = static_cast<long>(bits);
+        const double d = std::ldexp(static_cast<double>(top), -53);
+        return negative_ ? -d : d;
+    }
+
 private:
+    friend struct std::hash<BigInt>;
+
     std::vector<std::uint32_t> limbs_; // little-endian
     bool negative_;                    // false for zero
 
@@ -724,6 +808,167 @@ private:
             magnitude = static_cast<U>(static_cast<U>(0) - magnitude);
         }
         init_unsigned(magnitude);
+    }
+
+    // ---------------------------------------------------------------
+    // parse: the string constructors. The digits are validated before
+    // anything is accumulated, then consumed in chunks of as many digits
+    // as fit in one limb: value = value * base^k + chunk.
+    // ---------------------------------------------------------------
+    static int digit_value(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+        return 36; // never a valid digit
+    }
+
+    void parse(const char* s, std::size_t n, int base) {
+        if (base < 2 || base > 36) {
+            throw std::invalid_argument("BigInt: base must be between 2 and 36");
+        }
+        if (n == 0) {
+            throw std::invalid_argument("BigInt: empty string");
+        }
+
+        std::size_t pos = 0;
+        bool neg = false;
+        if (s[pos] == '-') {
+            neg = true;
+            ++pos;
+        } else if (s[pos] == '+') {
+            ++pos;
+        }
+        if (pos >= n) {
+            throw std::invalid_argument("BigInt: no digits in string");
+        }
+        for (std::size_t i = pos; i < n; ++i) {
+            if (digit_value(s[i]) >= base) {
+                throw std::invalid_argument(
+                    "BigInt: invalid character in string");
+            }
+        }
+        while (pos < n && s[pos] == '0') {
+            ++pos;
+        }
+
+        std::uint32_t chunk_base;
+        std::size_t chunk_digits;
+        chunk_parameters(base, chunk_base, chunk_digits);
+        const std::uint32_t ub = static_cast<std::uint32_t>(base);
+
+        const std::size_t len = n - pos;
+        const char* digits = s + pos;
+        for (std::size_t i = 0; i < len; ) {
+            // The first chunk takes the digits left over, so that every
+            // later one is full.
+            std::size_t take = (len - i) % chunk_digits;
+            if (take == 0) take = chunk_digits;
+
+            std::uint32_t chunk = 0;
+            std::uint32_t multiplier = 1;
+            for (std::size_t j = 0; j < take; ++j) {
+                chunk = chunk * ub +
+                        static_cast<std::uint32_t>(digit_value(digits[i + j]));
+                multiplier *= ub;
+            }
+            mul_single_add(multiplier, chunk);
+            i += take;
+        }
+
+        negative_ = neg;
+        normalize();
+    }
+
+    // The largest power of base that fits in a limb, and its exponent.
+    static void chunk_parameters(int base, std::uint32_t& chunk_base,
+                                 std::size_t& chunk_digits) {
+        const std::uint32_t ub = static_cast<std::uint32_t>(base);
+        chunk_base = ub;
+        chunk_digits = 1;
+        while (chunk_base <= 0xFFFFFFFFU / ub) {
+            chunk_base *= ub;
+            ++chunk_digits;
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // bits_from: count bits (at most 64) of the magnitude starting at
+    // bit position pos, least significant first; bits beyond the top of
+    // the magnitude read as zero.
+    // ---------------------------------------------------------------
+    std::uint64_t bits_from(std::size_t pos, std::size_t count) const {
+        std::uint64_t result = 0;
+        std::size_t got = 0;
+        while (got < count) {
+            const std::size_t limb = (pos + got) / 32;
+            const std::size_t offset = (pos + got) % 32;
+            if (limb >= limbs_.size()) break;
+            std::size_t take = 32 - offset;
+            if (take > count - got) take = count - got;
+            const std::uint64_t piece =
+                (static_cast<std::uint64_t>(limbs_[limb]) >> offset) &
+                ((static_cast<std::uint64_t>(1) << take) - 1);
+            result |= piece << got;
+            got += take;
+        }
+        return result;
+    }
+
+    // ---------------------------------------------------------------
+    // low_bits: the magnitude truncated to an unsigned type of any width.
+    // As in init_unsigned, no shift ever reaches the width of the type.
+    // ---------------------------------------------------------------
+    template<typename U>
+    U low_bits() const {
+        const std::size_t digits =
+            static_cast<std::size_t>(std::numeric_limits<U>::digits);
+        U value = 0;
+        for (std::size_t i = 0; i < limbs_.size() && 32 * i < digits; ++i) {
+            value = static_cast<U>(
+                value | static_cast<U>(static_cast<U>(limbs_[i]) << (32 * i)));
+        }
+        return value;
+    }
+
+    template<typename U>
+    bool fits_unsigned() const {
+        return !negative_ &&
+               bit_length() <=
+                   static_cast<std::size_t>(std::numeric_limits<U>::digits);
+    }
+
+    // A signed type holds every magnitude below 2^digits, plus -2^digits
+    // itself: the one negative value whose magnitude has digits + 1 bits
+    // and is a power of two.
+    template<typename S>
+    bool fits_signed() const {
+        const std::size_t digits =
+            static_cast<std::size_t>(std::numeric_limits<S>::digits);
+        const std::size_t bits = bit_length();
+        if (bits <= digits) return true;
+        return negative_ && bits == digits + 1 && is_power_of_two_magnitude();
+    }
+
+    bool is_power_of_two_magnitude() const {
+        if (is_zero()) return false;
+        for (std::size_t i = 0; i + 1 < limbs_.size(); ++i) {
+            if (limbs_[i] != 0) return false;
+        }
+        const std::uint32_t top = limbs_.back();
+        return (top & (top - 1)) == 0;
+    }
+
+    // Equal values have identical limbs and sign, so hashing both makes
+    // the hash consistent with operator==. The value is not stable across
+    // library versions or platforms.
+    std::size_t hash_value() const {
+        std::size_t h = negative_ ? static_cast<std::size_t>(0x5bd1e995U)
+                                  : static_cast<std::size_t>(0);
+        for (std::size_t i = 0; i < limbs_.size(); ++i) {
+            h ^= static_cast<std::size_t>(limbs_[i]) +
+                 static_cast<std::size_t>(0x9e3779b9U) + (h << 6) + (h >> 2);
+        }
+        return h;
     }
 
     // ---------------------------------------------------------------
@@ -1011,20 +1256,6 @@ private:
         return from_twos_complement(result_digits, result_negative);
     }
 
-    // ---------------------------------------------------------------
-    // bit_length: number of bits needed to represent abs value
-    // ---------------------------------------------------------------
-    std::size_t bit_length() const {
-        if (is_zero()) return 0;
-        std::size_t bits = (limbs_.size() - 1) * 32;
-        std::uint32_t top = limbs_.back();
-        while (top > 0) {
-            ++bits;
-            top >>= 1;
-        }
-        return bits;
-    }
-
     // Make uniform_random a friend
     template<typename RNG>
     friend BigInt uniform_random(const BigInt& upper, RNG& rng);
@@ -1038,6 +1269,14 @@ inline BigInt abs(const BigInt& x) {
     BigInt result(x);
     result.negative_ = false;
     return result;
+}
+
+// The GMP names for the sign and the three-way comparison.
+inline int sgn(const BigInt& x) { return x.sign(); }
+inline int cmp(const BigInt& a, const BigInt& b) {
+    if (a < b) return -1;
+    if (b < a) return 1;
+    return 0;
 }
 
 // ---------------------------------------------------------------
@@ -1085,5 +1324,17 @@ BigInt uniform_random(const BigInt& upper, RNG& rng) {
 }
 
 } // namespace bigint
+
+namespace std {
+
+// Lets BigInt key the unordered containers.
+template<>
+struct hash<bigint::BigInt> {
+    std::size_t operator()(const bigint::BigInt& x) const noexcept {
+        return x.hash_value();
+    }
+};
+
+} // namespace std
 
 #endif // BIGINT_BIGINT_HPP

@@ -1,12 +1,20 @@
 #include <bigint/bigint.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <climits>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <limits>
 #include <random>
 #include <set>
 #include <sstream>
 #include <string>
+#include <type_traits>
+#include <unordered_set>
+#include <utility>
 
 using bigint::BigInt;
 
@@ -678,6 +686,96 @@ TEST(BigIntShift, RightShiftCrossLimb) {
     EXPECT_EQ(a >> 65, BigInt(0));
 }
 
+// Each trait reports whether the shift expression is well-formed for a
+// count of type T. A deleted overload makes the expression ill-formed in
+// the SFINAE context of the decltype, so the trait comes out false, and so
+// does a plain "no matching operator". The static_asserts below thus pin
+// down the whole acceptance policy at compile time.
+template<typename T>
+struct AcceptsLeftShift {
+    template<typename U>
+    static auto test(int) -> decltype(
+        static_cast<void>(std::declval<const BigInt&>() << std::declval<U>()),
+        std::true_type());
+    template<typename U>
+    static std::false_type test(...);
+    static const bool value = decltype(test<T>(0))::value;
+};
+
+template<typename T>
+struct AcceptsRightShift {
+    template<typename U>
+    static auto test(int) -> decltype(
+        static_cast<void>(std::declval<const BigInt&>() >> std::declval<U>()),
+        std::true_type());
+    template<typename U>
+    static std::false_type test(...);
+    static const bool value = decltype(test<T>(0))::value;
+};
+
+template<typename T>
+struct AcceptsLeftShiftAssign {
+    template<typename U>
+    static auto test(int) -> decltype(
+        static_cast<void>(std::declval<BigInt&>() <<= std::declval<U>()),
+        std::true_type());
+    template<typename U>
+    static std::false_type test(...);
+    static const bool value = decltype(test<T>(0))::value;
+};
+
+template<typename T>
+struct AcceptsRightShiftAssign {
+    template<typename U>
+    static auto test(int) -> decltype(
+        static_cast<void>(std::declval<BigInt&>() >>= std::declval<U>()),
+        std::true_type());
+    template<typename U>
+    static std::false_type test(...);
+    static const bool value = decltype(test<T>(0))::value;
+};
+
+// All four shift operators must agree on a given count type.
+template<typename T>
+struct ShiftCountType {
+    static const bool accepted =
+        AcceptsLeftShift<T>::value && AcceptsRightShift<T>::value &&
+        AcceptsLeftShiftAssign<T>::value && AcceptsRightShiftAssign<T>::value;
+    static const bool rejected =
+        !AcceptsLeftShift<T>::value && !AcceptsRightShift<T>::value &&
+        !AcceptsLeftShiftAssign<T>::value && !AcceptsRightShiftAssign<T>::value;
+};
+
+enum class ScopedShiftCount { one = 1 };
+
+TEST(BigIntShift, CountTypesAreCheckedAtCompileTime) {
+    // Integers of every width and unscoped enumerations are accepted (and
+    // range-checked at run time, see the tests above) ...
+    static_assert(ShiftCountType<std::size_t>::accepted, "size_t");
+    static_assert(ShiftCountType<int>::accepted, "int");
+    static_assert(ShiftCountType<unsigned int>::accepted, "unsigned");
+    static_assert(ShiftCountType<long>::accepted, "long");
+    static_assert(ShiftCountType<long long>::accepted, "long long");
+    static_assert(ShiftCountType<unsigned long long>::accepted, "ull");
+    static_assert(ShiftCountType<signed char>::accepted, "signed char");
+    static_assert(ShiftCountType<PositiveEnumShift>::accepted,
+                  "unscoped enum");
+
+    // ... while a floating-point count, which would otherwise be converted
+    // to std::size_t implicitly (truncating it, or invoking undefined
+    // behaviour for a negative or huge value), is rejected outright,
+    // together with every other non-integer type.
+    static_assert(ShiftCountType<double>::rejected, "double");
+    static_assert(ShiftCountType<float>::rejected, "float");
+    static_assert(ShiftCountType<long double>::rejected, "long double");
+    static_assert(ShiftCountType<ScopedShiftCount>::rejected, "scoped enum");
+    static_assert(ShiftCountType<BigInt>::rejected, "BigInt");
+    static_assert(ShiftCountType<const char*>::rejected, "pointer");
+    static_assert(ShiftCountType<std::nullptr_t>::rejected, "nullptr");
+
+    SUCCEED();
+}
+
 // =============================================================
 // Phase 6: Bitwise operations
 // =============================================================
@@ -961,3 +1059,821 @@ TEST(BigIntIntegration, CompareWithArithmetic) {
     EXPECT_LT(a, a + b);
     EXPECT_EQ(a + b - b, a);
 }
+
+// =============================================================
+// Phase 9: GMP-compatible conversion API
+// =============================================================
+
+namespace {
+
+BigInt pow3_40() {
+    BigInt result(1);
+    for (int i = 0; i < 40; ++i) result *= BigInt(3);
+    return result;
+}
+
+}  // namespace
+
+TEST(BigIntBase, ParseWithBase) {
+    EXPECT_EQ(BigInt("ff", 16), BigInt(255));
+    EXPECT_EQ(BigInt("FF", 16), BigInt(255));
+    EXPECT_EQ(BigInt("-101", 2), BigInt(-5));
+    EXPECT_EQ(BigInt("+777", 8), BigInt(511));
+    EXPECT_EQ(BigInt("zz", 36), BigInt(35 * 36 + 35));
+    EXPECT_EQ(BigInt("Zz", 36), BigInt(35 * 36 + 35));
+    EXPECT_EQ(BigInt("0", 2), BigInt(0));
+    EXPECT_EQ(BigInt("-0000", 7), BigInt(0));
+    EXPECT_EQ(BigInt("0010", 2), BigInt(2));
+    EXPECT_EQ(BigInt(std::string("1a"), 16), BigInt(26));
+
+    // Multi-limb values through both the bit-group and the chunked path
+    EXPECT_EQ(BigInt("1" + std::string(200, '0'), 2), BigInt(1) << 200);
+    EXPECT_EQ(BigInt("1" + std::string(40, '0'), 3), pow3_40());
+    EXPECT_EQ(BigInt(std::string(40, '2'), 3) + BigInt(1), pow3_40());
+
+    // Base 10 is the default and unchanged
+    EXPECT_EQ(BigInt("12345678901234567890"),
+              BigInt("12345678901234567890", 10));
+    EXPECT_EQ(BigInt(std::string("-42")), BigInt(-42));
+}
+
+TEST(BigIntBase, ParseRejectsDigitsOutsideBase) {
+    EXPECT_THROW(BigInt("129", 8), std::invalid_argument);
+    EXPECT_THROW(BigInt("2", 2), std::invalid_argument);
+    EXPECT_THROW(BigInt("g", 16), std::invalid_argument);
+    EXPECT_THROW(BigInt("a", 10), std::invalid_argument);
+    // No base prefixes, whitespace or separators in any base
+    EXPECT_THROW(BigInt("0x10", 16), std::invalid_argument);
+    EXPECT_THROW(BigInt(" 1", 2), std::invalid_argument);
+    EXPECT_THROW(BigInt("1 ", 2), std::invalid_argument);
+    EXPECT_THROW(BigInt("1_0", 2), std::invalid_argument);
+    EXPECT_THROW(BigInt("", 16), std::invalid_argument);
+    EXPECT_THROW(BigInt("-", 16), std::invalid_argument);
+    EXPECT_THROW(BigInt("+-1", 16), std::invalid_argument);
+}
+
+TEST(BigIntBase, ParseRejectsInvalidBase) {
+    const int bases[] = {-16, -1, 0, 1, 37, 100};
+    for (int base : bases) {
+        EXPECT_THROW(BigInt("1", base), std::invalid_argument) << base;
+        EXPECT_THROW(BigInt(std::string("1"), base), std::invalid_argument)
+            << base;
+    }
+}
+
+TEST(BigIntBase, CStringConstructor) {
+    EXPECT_EQ(BigInt("123"), BigInt(123));
+    EXPECT_EQ(BigInt("-42"), BigInt(-42));
+    EXPECT_EQ(BigInt("+7"), BigInt(7));
+    EXPECT_THROW(BigInt("12a"), std::invalid_argument);
+    EXPECT_THROW(BigInt(""), std::invalid_argument);
+
+    // A null pointer is an error, not undefined behaviour. (The cast keeps
+    // the first statement an expression: BigInt(null_string) alone would
+    // declare a variable.)
+    const char* null_string = nullptr;
+    EXPECT_THROW(static_cast<void>(BigInt(null_string)),
+                 std::invalid_argument);
+    EXPECT_THROW(static_cast<void>(BigInt(nullptr)), std::invalid_argument);
+
+    // A C string ends at the first NUL; a std::string does not
+    EXPECT_EQ(BigInt("12\0" "34"), BigInt(12));
+    EXPECT_THROW(BigInt(std::string("12\0" "34", 5)), std::invalid_argument);
+}
+
+TEST(BigIntBase, GetStrBases) {
+    EXPECT_EQ(BigInt(255).get_str(16), "ff");
+    EXPECT_EQ(BigInt(255).get_str(-16), "FF");
+    EXPECT_EQ(BigInt(5).get_str(2), "101");
+    EXPECT_EQ(BigInt(-5).get_str(2), "-101");
+    EXPECT_EQ(BigInt(511).get_str(8), "777");
+    EXPECT_EQ(BigInt(1295).get_str(36), "zz");
+    EXPECT_EQ(BigInt(-1295).get_str(-36), "-ZZ");
+    EXPECT_EQ(BigInt(100).get_str(), "100");
+    EXPECT_EQ(BigInt(-100).get_str(10), "-100");
+
+    const int bases[] = {2, 3, 8, 10, 16, 36, -2, -16, -36};
+    for (int base : bases) {
+        EXPECT_EQ(BigInt(0).get_str(base), "0") << base;
+        EXPECT_EQ(BigInt(1).get_str(base), "1") << base;
+        EXPECT_EQ(BigInt(-1).get_str(base), "-1") << base;
+    }
+
+    // Multi-limb values: bit groups that cross limb boundaries (base 32
+    // uses 5-bit digits) and chunk padding in the non power-of-two path.
+    EXPECT_EQ(((BigInt(1) << 64) + BigInt(1)).get_str(16), "10000000000000001");
+    EXPECT_EQ((BigInt(1) << 100).get_str(2), "1" + std::string(100, '0'));
+    EXPECT_EQ((BigInt(1) << 32).get_str(32), "4000000");
+    EXPECT_EQ(((BigInt(1) << 64) - BigInt(1)).get_str(8),
+              "1" + std::string(21, '7'));
+    EXPECT_EQ(pow3_40().get_str(3), "1" + std::string(40, '0'));
+    EXPECT_EQ((pow3_40() - BigInt(1)).get_str(3), std::string(40, '2'));
+    EXPECT_EQ((pow3_40() + BigInt(1)).get_str(3),
+              "1" + std::string(39, '0') + "1");
+
+    // The older names are aliases
+    BigInt v("-123456789012345678901234567890");
+    EXPECT_EQ(v.to_string(), v.get_str(10));
+    EXPECT_EQ(v.to_hex_upper(), v.get_str(-16));
+}
+
+TEST(BigIntBase, GetStrRejectsInvalidBase) {
+    const int bases[] = {0, 1, -1, 37, -37};
+    for (int base : bases) {
+        EXPECT_THROW(BigInt(1).get_str(base), std::invalid_argument) << base;
+        EXPECT_THROW(BigInt(0).get_str(base), std::invalid_argument) << base;
+    }
+}
+
+TEST(BigIntConvert, BitLength) {
+    EXPECT_EQ(BigInt(0).bit_length(), 0u);
+    EXPECT_EQ(BigInt(1).bit_length(), 1u);
+    EXPECT_EQ(BigInt(2).bit_length(), 2u);
+    EXPECT_EQ(BigInt(3).bit_length(), 2u);
+    EXPECT_EQ(BigInt(255).bit_length(), 8u);
+    EXPECT_EQ(BigInt(256).bit_length(), 9u);
+    EXPECT_EQ(BigInt(0xFFFFFFFFU).bit_length(), 32u);
+    EXPECT_EQ(BigInt(0x100000000LL).bit_length(), 33u);
+    EXPECT_EQ(BigInt(-0x100000000LL).bit_length(), 33u);
+    EXPECT_EQ((BigInt(1) << 100).bit_length(), 101u);
+    EXPECT_EQ(((BigInt(1) << 100) - BigInt(1)).bit_length(), 100u);
+}
+
+namespace {
+
+// Checks one fits_*_p predicate at and around both ends of its type.
+template<typename T>
+void check_fits(bool (BigInt::*fits)() const, const char* name) {
+    SCOPED_TRACE(name);
+    BigInt max(static_cast<unsigned long long>(std::numeric_limits<T>::max()));
+    BigInt min(static_cast<long long>(std::numeric_limits<T>::min()));
+
+    EXPECT_TRUE((max.*fits)());
+    EXPECT_FALSE(((max + BigInt(1)).*fits)());
+    EXPECT_TRUE((min.*fits)());
+    EXPECT_FALSE(((min - BigInt(1)).*fits)());
+    EXPECT_TRUE((BigInt(0).*fits)());
+    EXPECT_TRUE((BigInt(1).*fits)());
+    EXPECT_EQ((BigInt(-1).*fits)(), std::numeric_limits<T>::is_signed);
+    EXPECT_FALSE(((BigInt(1) << 100).*fits)());
+    EXPECT_FALSE(((BigInt(-1) << 100).*fits)());
+}
+
+}  // namespace
+
+TEST(BigIntConvert, FitsPredicates) {
+    check_fits<unsigned long>(&BigInt::fits_ulong_p, "fits_ulong_p");
+    check_fits<long>(&BigInt::fits_slong_p, "fits_slong_p");
+    check_fits<unsigned int>(&BigInt::fits_uint_p, "fits_uint_p");
+    check_fits<int>(&BigInt::fits_sint_p, "fits_sint_p");
+    check_fits<unsigned short>(&BigInt::fits_ushort_p, "fits_ushort_p");
+    check_fits<short>(&BigInt::fits_sshort_p, "fits_sshort_p");
+}
+
+TEST(BigIntConvert, GetUi) {
+    const unsigned long max = std::numeric_limits<unsigned long>::max();
+    EXPECT_EQ(BigInt(0).get_ui(), 0UL);
+    EXPECT_EQ(BigInt(42).get_ui(), 42UL);
+    EXPECT_EQ(BigInt(max).get_ui(), max);
+    // The sign is ignored, as by mpz_get_ui()
+    EXPECT_EQ(BigInt(-42).get_ui(), 42UL);
+    // Beyond the range only the low bits come back
+    EXPECT_EQ((BigInt(max) + BigInt(1)).get_ui(), 0UL);
+    EXPECT_EQ((BigInt(1) << 100).get_ui(), 0UL);
+    EXPECT_EQ(((BigInt(1) << 100) + BigInt(7)).get_ui(), 7UL);
+    EXPECT_EQ(((BigInt(-1) << 100) - BigInt(7)).get_ui(), 7UL);
+}
+
+TEST(BigIntConvert, GetSi) {
+    const long max = std::numeric_limits<long>::max();
+    const long min = std::numeric_limits<long>::min();
+    EXPECT_EQ(BigInt(0).get_si(), 0L);
+    EXPECT_EQ(BigInt(42).get_si(), 42L);
+    EXPECT_EQ(BigInt(-42).get_si(), -42L);
+    EXPECT_EQ(BigInt(max).get_si(), max);
+    EXPECT_EQ(BigInt(min).get_si(), min);
+    // Beyond the range the low bits come back with the sign of the value,
+    // which is what mpz_get_si() does
+    EXPECT_EQ(((BigInt(1) << 100) + BigInt(5)).get_si(), 5L);
+    EXPECT_EQ(((BigInt(-1) << 100) - BigInt(5)).get_si(), -5L);
+    EXPECT_EQ((BigInt(max) + BigInt(1)).get_si(), 0L);
+    EXPECT_EQ((BigInt(min) - BigInt(1)).get_si(), -1L);
+}
+
+TEST(BigIntConvert, GetD) {
+    const double inf = std::numeric_limits<double>::infinity();
+    EXPECT_EQ(BigInt(0).get_d(), 0.0);
+    EXPECT_EQ(BigInt(1).get_d(), 1.0);
+    EXPECT_EQ(BigInt(-1).get_d(), -1.0);
+    EXPECT_EQ(BigInt(123456789).get_d(), 123456789.0);
+
+    // Beyond 53 bits the value is truncated toward zero, not rounded
+    const long long two53 = 1LL << 53;
+    EXPECT_EQ(BigInt(two53).get_d(), 9007199254740992.0);
+    EXPECT_EQ(BigInt(two53 + 1).get_d(), 9007199254740992.0);
+    EXPECT_EQ(BigInt(two53 + 3).get_d(), 9007199254740994.0);
+    EXPECT_EQ(BigInt(-(two53 + 1)).get_d(), -9007199254740992.0);
+    EXPECT_EQ(BigInt(-(two53 + 3)).get_d(), -9007199254740994.0);
+
+    // Around the top of the double range
+    EXPECT_EQ((BigInt(1) << 1023).get_d(), std::ldexp(1.0, 1023));
+    EXPECT_EQ(((BigInt(1) << 1024) - BigInt(1)).get_d(),
+              std::numeric_limits<double>::max());
+    EXPECT_EQ((BigInt(1) << 1024).get_d(), inf);
+    EXPECT_EQ((BigInt(-1) << 1024).get_d(), -inf);
+    EXPECT_EQ((BigInt(1) << 5000).get_d(), inf);
+
+    // A decimal value lands within one unit in the last place of the
+    // correctly rounded double
+    BigInt big("123456789012345678901234567890");
+    const double reference = 1.2345678901234568e29;
+    EXPECT_NEAR(big.get_d(), reference, reference * 2.3e-16);
+    EXPECT_NEAR((-big).get_d(), -reference, reference * 2.3e-16);
+}
+
+TEST(BigIntConvert, GetD2exp) {
+    long exponent = 99;
+    EXPECT_EQ(BigInt(0).get_d_2exp(&exponent), 0.0);
+    EXPECT_EQ(exponent, 0L);
+    EXPECT_EQ(BigInt(1).get_d_2exp(&exponent), 0.5);
+    EXPECT_EQ(exponent, 1L);
+    EXPECT_EQ(BigInt(3).get_d_2exp(&exponent), 0.75);
+    EXPECT_EQ(exponent, 2L);
+    EXPECT_EQ(BigInt(-3).get_d_2exp(&exponent), -0.75);
+    EXPECT_EQ(exponent, 2L);
+    EXPECT_EQ((BigInt(1) << 2000).get_d_2exp(&exponent), 0.5);
+    EXPECT_EQ(exponent, 2001L);
+    EXPECT_EQ(((BigInt(1) << 2000) + (BigInt(1) << 1999)).get_d_2exp(&exponent),
+              0.75);
+    EXPECT_EQ(exponent, 2001L);
+
+    // Values of up to 53 bits are reconstructed exactly
+    const long long values[] = {1, 2, 3, 12345, (1LL << 53) - 1,
+                                -(1LL << 52) - 1, -7};
+    for (long long v : values) {
+        double d = BigInt(v).get_d_2exp(&exponent);
+        EXPECT_GE(std::fabs(d), 0.5) << v;
+        EXPECT_LT(std::fabs(d), 1.0) << v;
+        EXPECT_EQ(std::ldexp(d, static_cast<int>(exponent)),
+                  static_cast<double>(v)) << v;
+    }
+
+    // The ratio of two values far beyond the double range, without any
+    // division on BigInt itself
+    BigInt a = BigInt(3) << 2000;
+    BigInt b = BigInt(1) << 2001;
+    long ea = 0;
+    long eb = 0;
+    double da = a.get_d_2exp(&ea);
+    double db = b.get_d_2exp(&eb);
+    EXPECT_EQ(std::ldexp(da / db, static_cast<int>(ea - eb)), 1.5);
+}
+
+TEST(BigIntConvert, SgnAndCmp) {
+    EXPECT_EQ(sgn(BigInt(-5)), -1);
+    EXPECT_EQ(sgn(BigInt(0)), 0);
+    EXPECT_EQ(sgn(BigInt(7)), 1);
+    EXPECT_EQ(bigint::sgn(BigInt(-1) << 100), -1);
+
+    EXPECT_EQ(cmp(BigInt(1), BigInt(2)), -1);
+    EXPECT_EQ(cmp(BigInt(2), BigInt(1)), 1);
+    EXPECT_EQ(cmp(BigInt(3), BigInt(3)), 0);
+    EXPECT_EQ(cmp(BigInt(-1), BigInt(-2)), 1);
+    EXPECT_EQ(bigint::cmp(BigInt(-1) << 100, BigInt(1)), -1);
+}
+
+TEST(BigIntHash, ConsistentWithEqualityAndUsableInContainers) {
+    std::hash<BigInt> hash;
+    BigInt a("123456789012345678901234567890");
+    BigInt b = (a + BigInt(1)) - BigInt(1);
+    EXPECT_EQ(hash(a), hash(b));
+    EXPECT_EQ(hash(BigInt(0)), hash(BigInt("-0")));
+    EXPECT_EQ(hash(BigInt(-7)), hash(BigInt("-7")));
+    EXPECT_EQ(hash(BigInt(1) << 64), hash(BigInt("18446744073709551616")));
+
+    std::unordered_set<BigInt> seen;
+    std::set<std::size_t> distinct_hashes;
+    for (int i = 0; i < 1000; ++i) {
+        BigInt v = (BigInt(i) << 40) + BigInt(i);
+        seen.insert(v);
+        seen.insert(-v);
+        distinct_hashes.insert(hash(v));
+        distinct_hashes.insert(hash(-v));
+    }
+    EXPECT_EQ(seen.size(), 1999u);  // +0 and -0 are the same value
+    EXPECT_EQ(seen.count((BigInt(5) << 40) + BigInt(5)), 1u);
+    EXPECT_EQ(seen.count(-((BigInt(5) << 40) + BigInt(5))), 1u);
+    EXPECT_EQ(seen.count(BigInt(5) << 40), 0u);
+    // Not a requirement of std::hash, but a degenerate hash would make
+    // the containers useless
+    EXPECT_GT(distinct_hashes.size(), 1900u);
+}
+
+// =============================================================
+// Phase 10: Randomized property tests
+// =============================================================
+//
+// The hand-picked cases above cannot reach every limb-boundary path, so
+// these tests draw values from a fixed-seed generator and check algebraic
+// identities that hold for every integer. No oracle is needed: each
+// identity ties two independent code paths together (multiplication to
+// shifting, bitwise operations to addition, and so on), so a wrong result
+// on either side breaks it. The seed is fixed, so a failure is
+// reproducible and the printed operands can be turned into a regular test.
+
+namespace {
+
+class ValueGenerator {
+public:
+    explicit ValueGenerator(std::uint64_t seed) : rng_(seed) {}
+
+    // A limb drawn from the boundary values most likely to expose carry,
+    // borrow and sign-extension mistakes, or from the full range.
+    std::uint32_t limb() {
+        switch (rng_() % 8) {
+            case 0: return 0;
+            case 1: return 1;
+            case 2: return 0xFFFFFFFFU;
+            case 3: return 0x80000000U;
+            case 4: return 0x7FFFFFFFU;
+            default: return static_cast<std::uint32_t>(rng_());
+        }
+    }
+
+    // A value of up to max_limbs limbs assembled from limb() patterns, or a
+    // power of two plus a small offset; either sign. Zero and single-limb
+    // values come out regularly because 0 is one of the limb patterns.
+    BigInt value(int max_limbs) {
+        BigInt v;
+        if (rng_() % 4 == 0) {
+            std::size_t k = static_cast<std::size_t>(
+                rng_() % static_cast<std::uint64_t>(32 * max_limbs + 1));
+            v = BigInt(1) << k;
+            v += BigInt(static_cast<int>(rng_() % 7) - 3);
+        } else {
+            int limbs = static_cast<int>(
+                rng_() % static_cast<std::uint64_t>(max_limbs + 1));
+            for (int i = 0; i < limbs; ++i) {
+                v <<= 32;
+                v += BigInt(limb());
+            }
+        }
+        if (rng_() % 2 == 0) v = -v;
+        return v;
+    }
+
+    // A shift count in [0, max_shift], biased toward limb boundaries.
+    std::size_t shift(std::size_t max_shift) {
+        static const std::size_t boundary[] = {
+            0, 1, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129};
+        std::size_t s = (rng_() % 2 == 0)
+            ? boundary[rng_() % 14]
+            : static_cast<std::size_t>(rng_() % (max_shift + 1));
+        return s < max_shift ? s : max_shift;
+    }
+
+    std::uint64_t bits() { return rng_(); }
+
+private:
+    std::mt19937_64 rng_;
+};
+
+const int kPropertyIterations = 2000;
+const std::uint64_t kPropertySeed = 20260912ULL;
+
+}  // namespace
+
+TEST(BigIntProperty, AdditionAndSubtraction) {
+    ValueGenerator gen(kPropertySeed);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        BigInt a = gen.value(6);
+        BigInt b = gen.value(6);
+        BigInt c = gen.value(6);
+
+        ASSERT_EQ((a + b) - b, a);
+        ASSERT_EQ(a - b, a + (-b));
+        ASSERT_EQ(a + b, b + a);
+        ASSERT_EQ((a + b) + c, a + (b + c));
+        ASSERT_EQ(a - a, BigInt(0));
+        ASSERT_EQ(a + BigInt(0), a);
+        ASSERT_EQ(-(-a), a);
+        ASSERT_EQ(a + (-a), BigInt(0));
+
+        BigInt sum(a);
+        sum += b;
+        ASSERT_EQ(sum, a + b);
+        BigInt diff(a);
+        diff -= b;
+        ASSERT_EQ(diff, a - b);
+        BigInt twice(a);
+        twice += twice;
+        ASSERT_EQ(twice, a + a);
+    }
+}
+
+TEST(BigIntProperty, Multiplication) {
+    ValueGenerator gen(kPropertySeed + 1);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        BigInt a = gen.value(5);
+        BigInt b = gen.value(5);
+        BigInt c = gen.value(5);
+        std::size_t k = gen.shift(100);
+
+        ASSERT_EQ(a * b, b * a);
+        ASSERT_EQ((a * b) * c, a * (b * c));
+        ASSERT_EQ((a + b) * c, a * c + b * c);
+        ASSERT_EQ(a * BigInt(1), a);
+        ASSERT_EQ(a * BigInt(0), BigInt(0));
+        ASSERT_EQ(a * BigInt(-1), -a);
+        ASSERT_EQ((a * b).sign(), a.sign() * b.sign());
+        // Multiplying by a power of two is a left shift.
+        ASSERT_EQ(a * (BigInt(1) << k), a << k);
+
+        BigInt product(a);
+        product *= b;
+        ASSERT_EQ(product, a * b);
+        BigInt square(a);
+        square *= square;
+        ASSERT_EQ(square, a * a);
+    }
+}
+
+TEST(BigIntProperty, Shifts) {
+    ValueGenerator gen(kPropertySeed + 2);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        BigInt a = gen.value(6);
+        std::size_t j = gen.shift(100);
+        std::size_t k = gen.shift(100);
+
+        ASSERT_EQ((a << k) >> k, a);
+        ASSERT_EQ((a << j) << k, a << (j + k));
+        ASSERT_EQ((a >> j) >> k, a >> (j + k));
+        ASSERT_EQ(a << 0, a);
+        ASSERT_EQ(a >> 0, a);
+
+        // A right shift is floor division by 2^k, for negative values too:
+        // q * 2^k <= a < (q + 1) * 2^k.
+        BigInt power = BigInt(1) << k;
+        BigInt quotient = a >> k;
+        ASSERT_LE(quotient * power, a) << "a=" << a << " k=" << k;
+        ASSERT_LT(a, (quotient + BigInt(1)) * power) << "a=" << a << " k=" << k;
+        // The bits shifted out are the low k bits, which & must agree on.
+        ASSERT_EQ(a - (quotient << k), a & (power - BigInt(1)))
+            << "a=" << a << " k=" << k;
+
+        BigInt left(a);
+        left <<= k;
+        ASSERT_EQ(left, a << k);
+        BigInt right(a);
+        right >>= k;
+        ASSERT_EQ(right, a >> k);
+    }
+}
+
+TEST(BigIntProperty, Bitwise) {
+    ValueGenerator gen(kPropertySeed + 3);
+    const BigInt zero(0);
+    const BigInt minus_one(-1);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        BigInt a = gen.value(6);
+        BigInt b = gen.value(6);
+        BigInt c = gen.value(6);
+
+        // Two's complement ties the bitwise operators to arithmetic.
+        ASSERT_EQ(~a, -a - BigInt(1));
+        ASSERT_EQ((a & b) + (a | b), a + b);
+        ASSERT_EQ(a ^ b, (a | b) - (a & b));
+
+        ASSERT_EQ(~~a, a);
+        ASSERT_EQ(a & b, b & a);
+        ASSERT_EQ(a | b, b | a);
+        ASSERT_EQ(a ^ b, b ^ a);
+        ASSERT_EQ((a & b) & c, a & (b & c));
+        ASSERT_EQ((a | b) | c, a | (b | c));
+        ASSERT_EQ((a ^ b) ^ c, a ^ (b ^ c));
+        ASSERT_EQ(a & (b | c), (a & b) | (a & c));
+        ASSERT_EQ(a | (b & c), (a | b) & (a | c));
+        ASSERT_EQ(~(a & b), ~a | ~b);
+        ASSERT_EQ(~(a | b), ~a & ~b);
+        ASSERT_EQ((a ^ b) ^ b, a);
+
+        ASSERT_EQ(a & a, a);
+        ASSERT_EQ(a | a, a);
+        ASSERT_EQ(a ^ a, zero);
+        ASSERT_EQ(a & zero, zero);
+        ASSERT_EQ(a | zero, a);
+        ASSERT_EQ(a ^ zero, a);
+        ASSERT_EQ(a & minus_one, a);
+        ASSERT_EQ(a | minus_one, minus_one);
+        ASSERT_EQ(a ^ minus_one, ~a);
+
+        BigInt x(a);
+        x &= b;
+        ASSERT_EQ(x, a & b);
+        BigInt y(a);
+        y |= b;
+        ASSERT_EQ(y, a | b);
+        BigInt z(a);
+        z ^= b;
+        ASSERT_EQ(z, a ^ b);
+        BigInt w(a);
+        w ^= w;
+        ASSERT_EQ(w, zero);
+    }
+}
+
+TEST(BigIntProperty, Comparison) {
+    ValueGenerator gen(kPropertySeed + 4);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        BigInt a = gen.value(6);
+        BigInt b = gen.value(6);
+        BigInt c = gen.value(6);
+
+        // The comparison operators must agree with the sign of a - b.
+        int s = (a - b).sign();
+        ASSERT_EQ(a < b, s < 0);
+        ASSERT_EQ(a > b, s > 0);
+        ASSERT_EQ(a <= b, s <= 0);
+        ASSERT_EQ(a >= b, s >= 0);
+        ASSERT_EQ(a == b, s == 0);
+        ASSERT_EQ(a != b, s != 0);
+
+        ASSERT_EQ(a < b, b > a);
+        ASSERT_EQ(a <= b, !(b < a));
+        if (a < b) {
+            ASSERT_LT(a + c, b + c);
+        }
+
+        ASSERT_GE(abs(a), BigInt(0));
+        ASSERT_EQ(abs(a), a.sign() < 0 ? -a : a);
+        ASSERT_EQ(a.sign(), a.is_zero() ? 0 : (a < BigInt(0) ? -1 : 1));
+        ASSERT_EQ(static_cast<bool>(a), !a.is_zero());
+    }
+}
+
+TEST(BigIntProperty, StringRoundTrip) {
+    ValueGenerator gen(kPropertySeed + 5);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        BigInt a = gen.value(8);
+
+        std::string dec = a.to_string();
+        ASSERT_EQ(BigInt(dec), a);
+        ASSERT_EQ(a.get_str(), dec);
+        std::size_t first_digit = (dec[0] == '-') ? 1 : 0;
+        ASSERT_EQ(dec[0] == '-', a.sign() < 0) << dec;
+        if (a.is_zero()) {
+            ASSERT_EQ(dec, "0");
+        } else {
+            ASSERT_NE(dec[first_digit], '0') << dec;
+        }
+
+        // Re-read the hexadecimal form with shifts and additions, which are
+        // independent of the decimal conversion.
+        std::string hex = a.to_hex_upper();
+        first_digit = (hex[0] == '-') ? 1 : 0;
+        ASSERT_EQ(hex[0] == '-', a.sign() < 0) << hex;
+        BigInt from_hex;
+        for (std::size_t pos = first_digit; pos < hex.size(); ++pos) {
+            char ch = hex[pos];
+            int digit = (ch >= '0' && ch <= '9') ? ch - '0'
+                      : (ch >= 'A' && ch <= 'F') ? ch - 'A' + 10 : -1;
+            ASSERT_NE(digit, -1) << hex;
+            from_hex <<= 4;
+            from_hex += BigInt(digit);
+        }
+        if (first_digit == 1) from_hex = -from_hex;
+        ASSERT_EQ(from_hex, a) << hex;
+        if (!a.is_zero()) {
+            ASSERT_NE(hex[first_digit], '0') << hex;
+        }
+
+        std::ostringstream oss;
+        oss << a;
+        std::istringstream iss(oss.str());
+        BigInt back;
+        iss >> back;
+        ASSERT_FALSE(iss.fail());
+        ASSERT_EQ(back, a);
+    }
+}
+
+TEST(BigIntProperty, BaseRoundTrip) {
+    ValueGenerator gen(kPropertySeed + 8);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        BigInt a = gen.value(8);
+        int base = 2 + static_cast<int>(gen.bits() % 35);
+
+        std::string lower = a.get_str(base);
+        std::string upper = a.get_str(-base);
+        ASSERT_EQ(BigInt(lower, base), a) << base;
+        ASSERT_EQ(BigInt(upper, base), a) << base;
+        ASSERT_EQ(BigInt(lower.c_str(), base), a) << base;
+
+        // The two spellings differ only in case
+        std::string folded = upper;
+        for (std::size_t pos = 0; pos < folded.size(); ++pos) {
+            if (folded[pos] >= 'A' && folded[pos] <= 'Z') {
+                folded[pos] = static_cast<char>(folded[pos] - 'A' + 'a');
+            }
+        }
+        ASSERT_EQ(folded, lower) << base;
+
+        // Canonical form: sign only when negative, no leading zero, and
+        // every character a digit of the base
+        std::size_t first_digit = (lower[0] == '-') ? 1 : 0;
+        ASSERT_EQ(first_digit == 1, a.sign() < 0) << lower;
+        if (a.is_zero()) {
+            ASSERT_EQ(lower, "0");
+        } else {
+            ASSERT_NE(lower[first_digit], '0') << lower;
+        }
+        for (std::size_t pos = first_digit; pos < lower.size(); ++pos) {
+            char ch = lower[pos];
+            int digit = (ch >= '0' && ch <= '9') ? ch - '0'
+                      : (ch >= 'a' && ch <= 'z') ? ch - 'a' + 10 : 99;
+            ASSERT_LT(digit, base) << lower;
+        }
+
+        // In base 2 the digit count is the bit length
+        ASSERT_EQ(a.get_str(2).size() - (a.sign() < 0 ? 1 : 0),
+                  a.is_zero() ? 1u : a.bit_length());
+    }
+}
+
+#if defined(__SIZEOF_INT128__)
+// =============================================================
+// Phase 11: Differential tests against the compiler's 128-bit integers
+// =============================================================
+//
+// GCC and Clang provide __int128 as an extension. Values of up to 126 bits
+// span four limbs, which is enough to reach every limb-boundary path in
+// the arithmetic, shift and two's complement bitwise code, with the
+// compiler's own arithmetic as an independent oracle. The whole section
+// compiles out on a compiler without the extension.
+
+namespace {
+
+__extension__ typedef __int128 Int128;
+__extension__ typedef unsigned __int128 UInt128;
+
+UInt128 magnitude_of(Int128 v) {
+    // Negate on the unsigned type: -v would overflow for the minimum.
+    return v < 0 ? UInt128(0) - static_cast<UInt128>(v)
+                 : static_cast<UInt128>(v);
+}
+
+std::string to_decimal(Int128 v) {
+    if (v == 0) return "0";
+    UInt128 magnitude = magnitude_of(v);
+    std::string digits;
+    while (magnitude != 0) {
+        digits += static_cast<char>('0' + static_cast<int>(magnitude % 10));
+        magnitude /= 10;
+    }
+    if (v < 0) digits += '-';
+    std::reverse(digits.begin(), digits.end());
+    return digits;
+}
+
+int bit_length_of(Int128 v) {
+    UInt128 magnitude = magnitude_of(v);
+    int bits = 0;
+    while (magnitude != 0) {
+        ++bits;
+        magnitude >>= 1;
+    }
+    return bits;
+}
+
+BigInt from_int128(Int128 v) { return BigInt(to_decimal(v)); }
+
+class Int128Generator {
+public:
+    explicit Int128Generator(std::uint64_t seed) : gen_(seed) {}
+
+    // A value whose magnitude has at most max_bits bits (max_bits <= 126),
+    // built from limb patterns or as a power of two plus a small offset.
+    Int128 value(int max_bits) {
+        Int128 v;
+        if (gen_.bits() % 4 == 0) {
+            int k = static_cast<int>(gen_.bits() % static_cast<std::uint64_t>(max_bits));
+            v = (static_cast<Int128>(1) << k) +
+                (static_cast<int>(gen_.bits() % 7) - 3);
+        } else {
+            UInt128 m = 0;
+            int limbs = 1 + static_cast<int>(gen_.bits() % 4);
+            for (int i = 0; i < limbs; ++i) {
+                m = (m << 32) | gen_.limb();
+            }
+            m &= (UInt128(1) << max_bits) - 1;
+            v = static_cast<Int128>(m);
+        }
+        return (gen_.bits() % 2 == 0) ? v : -v;
+    }
+
+    std::uint64_t bits() { return gen_.bits(); }
+
+private:
+    ValueGenerator gen_;
+};
+
+}  // namespace
+
+TEST(BigIntDifferential, Int128Arithmetic) {
+    Int128Generator gen(kPropertySeed + 6);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        Int128 x = gen.value(126);
+        Int128 y = gen.value(126);
+        BigInt a = from_int128(x);
+        BigInt b = from_int128(y);
+
+        ASSERT_EQ(a.to_string(), to_decimal(x));
+        ASSERT_EQ((a + b).to_string(), to_decimal(x + y));
+        ASSERT_EQ((a - b).to_string(), to_decimal(x - y));
+        ASSERT_EQ((-a).to_string(), to_decimal(-x));
+        ASSERT_EQ(abs(a).to_string(), to_decimal(x < 0 ? -x : x));
+
+        ASSERT_EQ(a < b, x < y);
+        ASSERT_EQ(a <= b, x <= y);
+        ASSERT_EQ(a == b, x == y);
+        ASSERT_EQ(a.sign(), x < 0 ? -1 : (x > 0 ? 1 : 0));
+
+        // Keep the factors to 63 bits so that the product fits in 127.
+        Int128 p = gen.value(63);
+        Int128 q = gen.value(63);
+        ASSERT_EQ((from_int128(p) * from_int128(q)).to_string(),
+                  to_decimal(p * q));
+
+        if (x >= LLONG_MIN && x <= LLONG_MAX) {
+            ASSERT_EQ(BigInt(static_cast<long long>(x)), a);
+        }
+
+        // Conversions back to the built-in types
+        ASSERT_EQ(a.bit_length(), static_cast<std::size_t>(bit_length_of(x)));
+        ASSERT_EQ(a.fits_slong_p(), x >= LONG_MIN && x <= LONG_MAX);
+        ASSERT_EQ(a.fits_ulong_p(),
+                  x >= 0 && x <= static_cast<Int128>(ULONG_MAX));
+        ASSERT_EQ(a.fits_sint_p(), x >= INT_MIN && x <= INT_MAX);
+        ASSERT_EQ(a.fits_uint_p(),
+                  x >= 0 && x <= static_cast<Int128>(UINT_MAX));
+        ASSERT_EQ(a.fits_sshort_p(), x >= SHRT_MIN && x <= SHRT_MAX);
+        ASSERT_EQ(a.fits_ushort_p(), x >= 0 && x <= USHRT_MAX);
+        ASSERT_EQ(a.get_ui(), static_cast<unsigned long>(magnitude_of(x)));
+        if (a.fits_slong_p()) {
+            ASSERT_EQ(a.get_si(), static_cast<long>(x));
+        }
+        ASSERT_EQ(sgn(a), x < 0 ? -1 : (x > 0 ? 1 : 0));
+        ASSERT_EQ(cmp(a, b), x < y ? -1 : (x > y ? 1 : 0));
+
+        // get_d() keeps the 53 most significant bits and drops the rest
+        {
+            UInt128 kept = magnitude_of(x);
+            int bits = bit_length_of(x);
+            if (bits > 53) {
+                kept >>= (bits - 53);
+                kept <<= (bits - 53);
+            }
+            double expected = static_cast<double>(kept);
+            if (x < 0) expected = -expected;
+            ASSERT_EQ(a.get_d(), expected);
+            long exponent = 0;
+            double d = a.get_d_2exp(&exponent);
+            ASSERT_EQ(std::ldexp(d, static_cast<int>(exponent)), expected);
+            if (x != 0) {
+                ASSERT_EQ(exponent, static_cast<long>(bits));
+                ASSERT_GE(std::fabs(d), 0.5);
+                ASSERT_LT(std::fabs(d), 1.0);
+            }
+        }
+    }
+}
+
+TEST(BigIntDifferential, Int128BitwiseAndShifts) {
+    Int128Generator gen(kPropertySeed + 7);
+    for (int i = 0; i < kPropertyIterations; ++i) {
+        Int128 x = gen.value(126);
+        Int128 y = gen.value(126);
+        BigInt a = from_int128(x);
+        BigInt b = from_int128(y);
+
+        ASSERT_EQ((a & b).to_string(), to_decimal(x & y));
+        ASSERT_EQ((a | b).to_string(), to_decimal(x | y));
+        ASSERT_EQ((a ^ b).to_string(), to_decimal(x ^ y));
+        ASSERT_EQ((~a).to_string(), to_decimal(~x));
+
+        // Left shift as a multiplication, which is well-defined for a
+        // negative value and cannot overflow within the room left.
+        int room = 126 - bit_length_of(x);
+        int k = static_cast<int>(gen.bits() % static_cast<std::uint64_t>(room + 1));
+        Int128 shifted_left = x * (static_cast<Int128>(1) << k);
+        ASSERT_EQ((a << static_cast<std::size_t>(k)).to_string(),
+                  to_decimal(shifted_left));
+
+        // GCC and Clang implement >> on a negative value as an arithmetic
+        // shift, which is the floor semantics BigInt promises.
+        int r = static_cast<int>(gen.bits() % 128);
+        ASSERT_EQ((a >> static_cast<std::size_t>(r)).to_string(),
+                  to_decimal(x >> r));
+    }
+}
+#endif  // __SIZEOF_INT128__

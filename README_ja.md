@@ -16,7 +16,9 @@ GMP の軽量な代替として開発されました。
 - **任意精度** -- 利用可能なメモリのみが制限
 - **演算子サポート** -- 加算・減算・乗算、比較、ビット演算、シフト演算子を提供（除算・剰余は提供しません）
 - **負数の正しいセマンティクス** -- ビット演算は2の補数として解釈。右シフトは算術シフト（-infinity 方向への丸め）
-- **文字列入出力** -- 10 進数文字列の解析と出力
+- **文字列入出力** -- 2〜36 の任意の基数で解析・出力（既定は 10 進）
+- **GMP 互換の変換 API** -- `get_str()`、`get_ui()`、`get_si()`、`get_d()`、`get_d_2exp()`、`fits_*_p()` は `mpz_class` と同じ仕様なので、GMP 向けに書かれたコードを少ない変更で移植可能
+- **ハッシュ対応** -- `std::hash` を特殊化しており、`std::unordered_map` / `std::unordered_set` のキーに使用可能
 - **乱数生成** -- 棄却サンプリングによる一様乱数の BigInt 生成
 
 ## クイックスタート
@@ -92,10 +94,17 @@ BigInt(long value)
 BigInt(unsigned long value)
 BigInt(long long value)
 BigInt(unsigned long long value)
-explicit BigInt(const std::string& str) // 10進数文字列（先頭に '+' または '-' 可）
+explicit BigInt(const std::string& str, int base = 10) // 指定基数の数字列
+explicit BigInt(const char* str, int base = 10)        // C 文字列版
 BigInt(const BigInt& other)       // コピー
 BigInt(BigInt&& other)            // ムーブ
 ```
+
+文字列コンストラクタは、省略可能な先頭の `+` / `-` に続く 1 文字以上の
+数字列を、指定した基数（2〜36）で解釈します。英字 `a`〜`z`（大文字小文字は
+問わない）は 10〜35 の数字を表します。空白、桁区切り、`0x` などの基数
+接頭辞は受け付けず `std::invalid_argument` を送出します。空文字列、
+2〜36 以外の基数、`const char*` のヌルポインタも同様です。
 
 ### 算術演算子
 
@@ -154,18 +163,26 @@ BigInt& operator>>=(std::size_t n);
 シフト量は他の整数型やスコープなし列挙型でも指定できます。負のシフト量を
 渡した場合は `std::invalid_argument` を、`std::size_t` で表現できない
 シフト量を渡した場合は（切り詰めて別のシフトにするのではなく）
-`std::out_of_range` を送出します。
+`std::out_of_range` を送出します。それ以外の型（特に浮動小数点型）の
+シフト量はコンパイル時に拒否されるため、検査より前に切り捨てや未定義動作を
+伴う変換が起きることはありません。
 
 ### 文字列変換
 
 ```cpp
-std::string to_string() const;
-std::string get_str() const;     // to_string() の別名
-std::string to_hex_upper() const;
+std::string get_str(int base = 10) const; // 指定基数の数字列
+std::string to_string() const;            // get_str(10) と同じ
+std::string to_hex_upper() const;         // get_str(-16) と同じ
 
 std::ostream& operator<<(std::ostream& os, const BigInt& v);
 std::istream& operator>>(std::istream& is, BigInt& v);
 ```
+
+`get_str()` は `mpz_get_str()` に倣い、基数 2〜36 では 10〜35 の数字に
+小文字 `a`〜`z` を、基数 -2〜-36 では大文字を使います。負の値には先頭に
+`-` が付き、基数接頭辞やパディングはなく、ゼロはどの基数でも `"0"` です。
+それ以外の基数は `std::invalid_argument` を送出します。解析・出力とも、
+2 の冪の基数では線形時間、それ以外では limb 数の 2 乗に比例します。
 
 いずれのストリーム演算子も 10 進数専用で、ストリームの数値書式状態
 （`std::hex`、`std::oct`、`std::showbase`、`std::showpos`、
@@ -185,10 +202,51 @@ int sign() const;                 // -1, 0, 1 のいずれかを返す
 bool is_zero() const;
 explicit operator bool() const;   // 非ゼロなら true
 
+std::size_t bit_length() const;   // 絶対値のビット数（ゼロは 0）
+
 void swap(BigInt& other) noexcept;
 BigInt abs(const BigInt& v);
+int sgn(const BigInt& v);                    // v.sign() と同じ
+int cmp(const BigInt& a, const BigInt& b);   // -1, 0, 1 のいずれか
 void swap(BigInt& a, BigInt& b) noexcept;
 ```
+
+### 組み込み型への変換
+
+いずれも同名の `mpz_class` メンバと同じ仕様です。
+
+```cpp
+bool fits_ulong_p() const;   bool fits_slong_p() const;
+bool fits_uint_p() const;    bool fits_sint_p() const;
+bool fits_ushort_p() const;  bool fits_sshort_p() const;
+
+unsigned long get_ui() const;    // 絶対値の下位ビット。符号は無視
+long get_si() const;             // long に収まればその値
+double get_d() const;            // ゼロ方向に切り捨て。範囲外なら +/-inf
+double get_d_2exp(long* exp) const; // 0.5 <= |d| < 1 の d を返し、値 = d * 2^exp
+```
+
+`get_ui()` と `get_si()` は、値が収まる場合はその値を、収まらない場合は
+`mpz_get_ui()` / `mpz_get_si()` と同様に下位ビットのみを返します。全体の
+値が必要な場合は対応する `fits_*_p()` で先に確認してください。`get_d()` は
+上位 53 ビットを保持して残りを捨て（`mpz_get_d()` と同じゼロ方向への
+切り捨て）、`double` の範囲を超える場合は無限大を返します。
+`get_d_2exp()` はオーバーフローしないため、任意の大きさの 2 値の比を
+`double` として求める手段になります（BigInt には除算がありません）:
+
+```cpp
+long ea, eb;
+double da = a.get_d_2exp(&ea);
+double db = b.get_d_2exp(&eb);
+double ratio = std::ldexp(da / db, static_cast<int>(ea - eb));
+```
+
+### ハッシュ
+
+`std::hash<bigint::BigInt>` を特殊化しており、`operator==` と整合するため、
+`BigInt` を `std::unordered_map` / `std::unordered_set` のキーにできます。
+ハッシュ値はライブラリのバージョンやプラットフォームをまたいで安定では
+ありません。
 
 ### 乱数生成
 
@@ -240,6 +298,7 @@ make -j4
 | 加算・減算 | O(n) |
 | 乗算 | O(n * m)、筆算アルゴリズム |
 | 文字列解析 | 9 桁ずつ処理（基数 10^9） |
+| 文字列変換 | 10 進は 10^9 ずつ、他の基数は base^k ずつ処理。2 の冪の基数はビット群を直接読み出し |
 | ビット演算 | 一時的に2の補数に変換して処理 |
 
 ## ライセンス
